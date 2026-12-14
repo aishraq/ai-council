@@ -28,12 +28,31 @@ from .store import Store, new_id
 BUSY = "A reply is already being generated in this conversation"
 
 
+MAX_FOLDER_TEXT_CHARS = 250_000  # all of a folder's files together; they ride along with every message
+
+
 class CreateConversation(BaseModel):
     title: Optional[str] = None
+    folder_id: Optional[str] = None
 
 
-class RenameConversation(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
+class UpdateConversation(BaseModel):
+    """Rename and/or move. Send folder_id: null to take a conversation out of its folder."""
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    folder_id: Optional[str] = None
+
+
+class CreateFolder(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class UpdateFolder(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    instructions: Optional[str] = Field(default=None, max_length=20_000)
+
+
+class FolderFile(BaseModel):
+    attachment_id: str
 
 
 class NewTurn(BaseModel):
@@ -113,9 +132,17 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     async def list_conversations() -> List[Dict[str, Any]]:
         return store().list_conversations()
 
+    def require_folder(fid: str) -> Dict[str, Any]:
+        folder = store().get_folder(fid)
+        if not folder:
+            raise HTTPException(404, "Folder not found")
+        return folder
+
     @app.post("/api/conversations", status_code=201)
     async def create_conversation(body: CreateConversation) -> Dict[str, Any]:
-        return store().create_conversation(body.title)
+        if body.folder_id:
+            require_folder(body.folder_id)
+        return store().create_conversation(body.title, body.folder_id)
 
     @app.get("/api/conversations/{cid}")
     async def get_conversation(cid: str) -> Dict[str, Any]:
@@ -124,9 +151,64 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return {**conv, "messages": store().list_messages(cid), "running_turn_id": running.id if running else None}
 
     @app.patch("/api/conversations/{cid}")
-    async def rename_conversation(cid: str, body: RenameConversation) -> Dict[str, Any]:
-        require_conversation(cid)
-        return store().rename_conversation(cid, body.title.strip())  # type: ignore[return-value]
+    async def update_conversation(cid: str, body: UpdateConversation) -> Dict[str, Any]:
+        conv = require_conversation(cid)
+        if body.title is not None:
+            conv = store().rename_conversation(cid, body.title.strip())  # type: ignore[assignment]
+        if "folder_id" in body.model_fields_set:
+            if body.folder_id:
+                require_folder(body.folder_id)
+            conv = store().move_conversation(cid, body.folder_id)  # type: ignore[assignment]
+        return conv
+
+    # folders
+
+    @app.get("/api/folders")
+    async def list_folders() -> List[Dict[str, Any]]:
+        return store().list_folders()
+
+    @app.post("/api/folders", status_code=201)
+    async def create_folder(body: CreateFolder) -> Dict[str, Any]:
+        return store().create_folder(body.name.strip())
+
+    @app.get("/api/folders/{fid}")
+    async def get_folder(fid: str) -> Dict[str, Any]:
+        return {**require_folder(fid), "max_text_chars": MAX_FOLDER_TEXT_CHARS}
+
+    @app.patch("/api/folders/{fid}")
+    async def update_folder(fid: str, body: UpdateFolder) -> Dict[str, Any]:
+        require_folder(fid)
+        name = body.name.strip() if body.name is not None else None
+        return store().update_folder(fid, name=name, instructions=body.instructions)  # type: ignore[return-value]
+
+    @app.delete("/api/folders/{fid}", status_code=204)
+    async def delete_folder(fid: str) -> None:
+        """Deletes the folder and its files. Its conversations are kept, unfiled."""
+        require_folder(fid)
+        for name in store().delete_folder(fid):
+            (settings.attachments_dir / name).unlink(missing_ok=True)
+
+    @app.post("/api/folders/{fid}/files", status_code=201)
+    async def add_folder_file(fid: str, body: FolderFile) -> Dict[str, Any]:
+        folder = require_folder(fid)
+        chars = store().unused_attachment_chars(body.attachment_id)
+        if chars is None:
+            raise HTTPException(404, "Upload the file first; it can't already belong to a message or folder")
+        if folder["text_chars"] + chars > MAX_FOLDER_TEXT_CHARS:
+            raise HTTPException(413, f"A folder's files can hold at most {MAX_FOLDER_TEXT_CHARS:,} characters of text "
+                                     f"in total, because they are sent with every message. This file would take it "
+                                     f"to {folder['text_chars'] + chars:,}.")
+        store().add_folder_attachment(fid, body.attachment_id)
+        return {**require_folder(fid), "max_text_chars": MAX_FOLDER_TEXT_CHARS}
+
+    @app.delete("/api/folders/{fid}/files/{aid}")
+    async def remove_folder_file(fid: str, aid: str) -> Dict[str, Any]:
+        require_folder(fid)
+        filename = store().remove_folder_attachment(fid, aid)
+        if filename is None:
+            raise HTTPException(404, "File not found in this folder")
+        (settings.attachments_dir / filename).unlink(missing_ok=True)
+        return {**require_folder(fid), "max_text_chars": MAX_FOLDER_TEXT_CHARS}
 
     @app.delete("/api/conversations/{cid}", status_code=204)
     async def delete_conversation(cid: str) -> None:

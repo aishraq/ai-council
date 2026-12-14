@@ -1,5 +1,14 @@
 import { create } from "zustand";
-import { api, readTurnEvents, type Conversation, type Message, type Mode, type Speaker, type TurnEvent } from "./api";
+import {
+  api,
+  readTurnEvents,
+  type Conversation,
+  type Folder,
+  type Message,
+  type Mode,
+  type Speaker,
+  type TurnEvent,
+} from "./api";
 
 const TARGETS_KEY = "ai-council:targets";
 const MODE_KEY = "ai-council:mode";
@@ -61,6 +70,11 @@ export function parseMentions(text: string): { text: string; targets: Speaker[] 
 type CouncilState = {
   conversations: Conversation[];
   conversationsLoaded: boolean;
+  folders: Folder[];
+  /** When set, the main area shows this folder's page instead of a chat. */
+  openFolderId: string | null;
+  /** The folder a new (not yet sent) chat will be created in. */
+  newChatFolderId: string | null;
   currentId: string | null;
   messagesById: Record<string, Message[]>;
   loadingId: string | null;
@@ -73,7 +87,15 @@ type CouncilState = {
   error: string | null;
 
   refreshConversations: () => Promise<void>;
-  newChat: () => void;
+  refreshFolders: () => Promise<void>;
+  newChat: (folderId?: string | null) => void;
+  openFolder: (id: string) => void;
+  createFolder: (name?: string) => Promise<void>;
+  updateFolder: (id: string, changes: { name?: string; instructions?: string }) => Promise<void>;
+  deleteFolder: (id: string) => Promise<void>;
+  addFolderFiles: (id: string, files: File[]) => Promise<void>;
+  removeFolderFile: (id: string, attachmentId: string) => Promise<void>;
+  moveConversation: (id: string, folderId: string | null) => Promise<void>;
   openConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
@@ -203,6 +225,9 @@ export const useCouncil = create<CouncilState>((set, get) => {
   return {
     conversations: [],
     conversationsLoaded: false,
+    folders: [],
+    openFolderId: null,
+    newChatFolderId: null,
     currentId: null,
     messagesById: {},
     loadingId: null,
@@ -219,10 +244,78 @@ export const useCouncil = create<CouncilState>((set, get) => {
       set({ conversations, conversationsLoaded: true });
     },
 
-    newChat: () => set({ currentId: null }),
+    refreshFolders: async () => {
+      set({ folders: await api.listFolders() });
+    },
+
+    newChat: (folderId = null) => set({ currentId: null, openFolderId: null, newChatFolderId: folderId }),
+
+    openFolder: (id) => set({ openFolderId: id }),
+
+    createFolder: async (name = "New folder") => {
+      try {
+        const folder = await api.createFolder(name);
+        await get().refreshFolders();
+        set({ openFolderId: folder.id });
+      } catch (err) {
+        set({ error: String(err) });
+      }
+    },
+
+    updateFolder: async (id, changes) => {
+      try {
+        const folder = await api.updateFolder(id, changes);
+        set((s) => ({ folders: s.folders.map((f) => (f.id === id ? folder : f)) }));
+      } catch (err) {
+        set({ error: String(err) });
+      }
+    },
+
+    deleteFolder: async (id) => {
+      try {
+        await api.deleteFolder(id);
+        set((s) => ({
+          openFolderId: s.openFolderId === id ? null : s.openFolderId,
+          newChatFolderId: s.newChatFolderId === id ? null : s.newChatFolderId,
+        }));
+        await Promise.all([get().refreshFolders(), get().refreshConversations()]);
+      } catch (err) {
+        set({ error: String(err) });
+      }
+    },
+
+    addFolderFiles: async (id, files) => {
+      for (const file of files) {
+        try {
+          const uploaded = await api.uploadAttachment(file);
+          const folder = await api.addFolderFile(id, uploaded.id);
+          set((s) => ({ folders: s.folders.map((f) => (f.id === id ? folder : f)) }));
+        } catch (err) {
+          set({ error: `${file.name}: ${String(err).replace(/^Error: \d+: /, "")}` });
+        }
+      }
+    },
+
+    removeFolderFile: async (id, attachmentId) => {
+      try {
+        const folder = await api.removeFolderFile(id, attachmentId);
+        set((s) => ({ folders: s.folders.map((f) => (f.id === id ? folder : f)) }));
+      } catch (err) {
+        set({ error: String(err) });
+      }
+    },
+
+    moveConversation: async (id, folderId) => {
+      try {
+        const conv = await api.moveConversation(id, folderId);
+        set((s) => ({ conversations: s.conversations.map((c) => (c.id === id ? conv : c)) }));
+      } catch (err) {
+        set({ error: String(err) });
+      }
+    },
 
     openConversation: async (id) => {
-      set({ currentId: id, loadingId: id });
+      set({ currentId: id, loadingId: id, openFolderId: null });
       try {
         const detail = await api.getConversation(id);
         const alreadyFollowing = get().runningTurnByConversation[id] === detail.running_turn_id;
@@ -290,7 +383,7 @@ export const useCouncil = create<CouncilState>((set, get) => {
       set({ sendingTo: cid ?? "new", error: null });
       try {
         if (!cid) {
-          const conv = await api.createConversation();
+          const conv = await api.createConversation(get().newChatFolderId);
           cid = conv.id;
           set((s) => ({ currentId: conv.id, conversations: [conv, ...s.conversations], messagesById: { ...s.messagesById, [conv.id]: [] } }));
         }

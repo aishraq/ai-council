@@ -15,6 +15,18 @@ export type Attachment = {
 export type Conversation = {
   id: string;
   title: string;
+  folder_id: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Folder = {
+  id: string;
+  name: string;
+  instructions: string;
+  attachments: Attachment[];
+  text_chars: number;
+  max_text_chars?: number;
   created_at: string;
   updated_at: string;
 };
@@ -96,8 +108,32 @@ export const api = {
   health: () => fetch("/api/health").then(json<Health>),
   listConversations: () => fetch("/api/conversations").then(json<Conversation[]>),
   getConversation: (id: string) => fetch(`/api/conversations/${id}`).then(json<ConversationDetail>),
-  createConversation: () =>
-    fetch("/api/conversations", { method: "POST", headers, body: "{}" }).then(json<Conversation>),
+  createConversation: (folderId: string | null = null) =>
+    fetch("/api/conversations", { method: "POST", headers, body: JSON.stringify({ folder_id: folderId }) }).then(
+      json<Conversation>,
+    ),
+  moveConversation: (id: string, folderId: string | null) =>
+    fetch(`/api/conversations/${id}`, { method: "PATCH", headers, body: JSON.stringify({ folder_id: folderId }) }).then(
+      json<Conversation>,
+    ),
+  listFolders: () => fetch("/api/folders").then(json<Folder[]>),
+  getFolder: (id: string) => fetch(`/api/folders/${id}`).then(json<Folder>),
+  createFolder: (name: string) =>
+    fetch("/api/folders", { method: "POST", headers, body: JSON.stringify({ name }) }).then(json<Folder>),
+  updateFolder: (id: string, changes: { name?: string; instructions?: string }) =>
+    fetch(`/api/folders/${id}`, { method: "PATCH", headers, body: JSON.stringify(changes) }).then(json<Folder>),
+  deleteFolder: async (id: string) => {
+    const res = await fetch(`/api/folders/${id}`, { method: "DELETE" });
+    if (!res.ok && res.status !== 404) throw new Error(`${res.status}: ${res.statusText}`);
+  },
+  addFolderFile: (id: string, attachmentId: string) =>
+    fetch(`/api/folders/${id}/files`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ attachment_id: attachmentId }),
+    }).then(json<Folder>),
+  removeFolderFile: (id: string, attachmentId: string) =>
+    fetch(`/api/folders/${id}/files/${attachmentId}`, { method: "DELETE" }).then(json<Folder>),
   renameConversation: (id: string, title: string) =>
     fetch(`/api/conversations/${id}`, { method: "PATCH", headers, body: JSON.stringify({ title }) }).then(
       json<Conversation>,

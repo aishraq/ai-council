@@ -99,6 +99,27 @@ def _render_attachments(attachments: List[Dict[str, Any]]) -> str:
     return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
 
+def folder_system_note(folder: Optional[Dict[str, Any]]) -> str:
+    """Standing instructions for every conversation in a folder, appended to the system prompt."""
+    if not folder:
+        return ""
+    note = f'\n\nThis conversation belongs to the user\'s folder "{folder["name"]}".'
+    instructions = (folder.get("instructions") or "").strip()
+    if instructions:
+        note += f" The user's standing instructions for this folder:\n<folder_instructions>\n{instructions}\n</folder_instructions>"
+    if folder.get("attachments"):
+        note += "\nThe folder's reference files are given at the top of the prompt; use them where relevant."
+    return note
+
+
+def folder_prompt_prefix(folder: Optional[Dict[str, Any]]) -> str:
+    """The folder's reference files, placed before the transcript in every prompt."""
+    if not folder or not folder.get("attachments"):
+        return ""
+    files = _render_attachments(folder["attachments"]).strip()
+    return f'<folder_files folder="{folder["name"]}">\n{files}\n</folder_files>\n\n'
+
+
 def build_prompt(history: List[Dict[str, Any]], speaker: str, instruction: Optional[str] = None) -> str:
     transcript = render_transcript(history)
     instruction = instruction or f"Reply to the user's latest message as {NAMES[speaker]}."

@@ -1,4 +1,4 @@
-"""SQLite persistence for conversations, turns, messages and attachments."""
+"""SQLite persistence for folders, conversations, turns, messages and attachments."""
 
 from __future__ import annotations
 
@@ -12,9 +12,18 @@ from typing import Any, Dict, List, Optional
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS folders (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    instructions TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
+    folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -50,6 +59,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
     message_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+    folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     mime TEXT NOT NULL,
     size INTEGER NOT NULL,
@@ -88,6 +98,7 @@ def _bool_fields(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 def _attachment_view(row: Dict[str, Any], include_text: bool, keep_internal: bool = False) -> Dict[str, Any]:
     view = {k: row[k] for k in ("id", "message_id", "name", "mime", "size", "kind")}
+    view["folder_id"] = row.get("folder_id")
     view["truncated"] = bool(row["truncated"])
     if include_text:
         view["text"] = row["text"]
@@ -115,12 +126,16 @@ class Store:
                 "activity": "TEXT NOT NULL DEFAULT '[]'",
             },
             "turns": {"web": "INTEGER NOT NULL DEFAULT 0"},
+            "conversations": {"folder_id": "TEXT REFERENCES folders(id) ON DELETE SET NULL"},
+            "attachments": {"folder_id": "TEXT REFERENCES folders(id) ON DELETE CASCADE"},
         }
         for table, columns in added.items():
             existing = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
             for name, decl in columns.items():
                 if name not in existing:
                     self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_conversations_folder ON conversations (folder_id)")
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_attachments_folder ON attachments (folder_id)")
 
     def close(self) -> None:
         self._db.close()
@@ -138,11 +153,11 @@ class Store:
 
     # conversations
 
-    def create_conversation(self, title: Optional[str] = None) -> Dict[str, Any]:
+    def create_conversation(self, title: Optional[str] = None, folder_id: Optional[str] = None) -> Dict[str, Any]:
         cid, now = new_id(), _now()
         self._exec(
-            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (cid, title or DEFAULT_TITLE, now, now),
+            "INSERT INTO conversations (id, title, folder_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (cid, title or DEFAULT_TITLE, folder_id, now, now),
         )
         return self.get_conversation(cid)  # type: ignore[return-value]
 
@@ -156,11 +171,68 @@ class Store:
         self._exec("UPDATE conversations SET title = ? WHERE id = ?", (title, cid))
         return self.get_conversation(cid)
 
+    def move_conversation(self, cid: str, folder_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        self._exec("UPDATE conversations SET folder_id = ? WHERE id = ?", (folder_id, cid))
+        return self.get_conversation(cid)
+
     def delete_conversation(self, cid: str) -> bool:
         return self._exec("DELETE FROM conversations WHERE id = ?", (cid,)).rowcount > 0
 
     def touch_conversation(self, cid: str) -> None:
         self._exec("UPDATE conversations SET updated_at = ? WHERE id = ?", (_now(), cid))
+
+    # folders
+
+    def create_folder(self, name: str) -> Dict[str, Any]:
+        fid, now = new_id(), _now()
+        self._exec("INSERT INTO folders (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)", (fid, name, now, now))
+        return self.get_folder(fid)  # type: ignore[return-value]
+
+    def get_folder(self, fid: str, include_text: bool = False) -> Optional[Dict[str, Any]]:
+        folder = self._one("SELECT * FROM folders WHERE id = ?", (fid,))
+        if folder:
+            rows = self._all("SELECT * FROM attachments WHERE folder_id = ? ORDER BY created_at", (fid,))
+            folder["attachments"] = [_attachment_view(r, include_text) for r in rows]
+            folder["text_chars"] = sum(len(r["text"] or "") for r in rows)
+        return folder
+
+    def list_folders(self) -> List[Dict[str, Any]]:
+        ids = [r["id"] for r in self._all("SELECT id FROM folders ORDER BY name COLLATE NOCASE")]
+        return [self.get_folder(fid) for fid in ids]  # type: ignore[misc]
+
+    def update_folder(self, fid: str, *, name: Optional[str] = None,
+                      instructions: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if name is not None:
+            self._exec("UPDATE folders SET name = ?, updated_at = ? WHERE id = ?", (name, _now(), fid))
+        if instructions is not None:
+            self._exec("UPDATE folders SET instructions = ?, updated_at = ? WHERE id = ?", (instructions, _now(), fid))
+        return self.get_folder(fid)
+
+    def delete_folder(self, fid: str) -> List[str]:
+        """Delete a folder and its files; its conversations are kept and become unfiled.
+
+        Returns the stored file names of the folder's files so the caller can delete them.
+        """
+        files = [r["filename"] for r in self._all("SELECT filename FROM attachments WHERE folder_id = ?", (fid,))]
+        self._exec("DELETE FROM folders WHERE id = ?", (fid,))
+        return files
+
+    def add_folder_attachment(self, fid: str, aid: str) -> bool:
+        """Attach an uploaded, unused file to a folder."""
+        return self._exec(
+            "UPDATE attachments SET folder_id = ? WHERE id = ? AND message_id IS NULL AND folder_id IS NULL",
+            (fid, aid)).rowcount > 0
+
+    def remove_folder_attachment(self, fid: str, aid: str) -> Optional[str]:
+        row = self._one("SELECT filename FROM attachments WHERE id = ? AND folder_id = ?", (aid, fid))
+        if not row:
+            return None
+        self._exec("DELETE FROM attachments WHERE id = ?", (aid,))
+        return row["filename"]
+
+    def unused_attachment_chars(self, aid: str) -> Optional[int]:
+        row = self._one("SELECT text FROM attachments WHERE id = ? AND message_id IS NULL AND folder_id IS NULL", (aid,))
+        return None if row is None else len(row["text"] or "")
 
     # turns
 
@@ -259,7 +331,8 @@ class Store:
     def link_attachments(self, message_id: str, ids: List[str]) -> List[Dict[str, Any]]:
         """Attach uploaded, not-yet-sent files to a message. Unknown or already-used ids are ignored."""
         for aid in ids:
-            self._exec("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL", (message_id, aid))
+            self._exec("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL AND folder_id IS NULL",
+                       (message_id, aid))
         rows = self._all("SELECT * FROM attachments WHERE message_id = ? ORDER BY created_at", (message_id,))
         return [_attachment_view(r, False) for r in rows]
 

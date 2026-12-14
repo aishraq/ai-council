@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 from .config import Settings
 from .exceptions import ProviderError
 from .modes import Call, Step, plan, speakers_for
+from .prompts import folder_prompt_prefix, folder_system_note
 from .providers import Activity, Final, TextDelta, stream_speaker
 from .store import DEFAULT_TITLE, Store, new_id
 
@@ -37,6 +38,8 @@ class ActiveTurn:
     subscribers: List[asyncio.Queue] = field(default_factory=list)
     task: Optional[asyncio.Task] = None
     done: bool = False
+    # The conversation's folder (instructions and files, with text), read when the turn starts.
+    folder: Optional[Dict[str, Any]] = None
 
     def emit(self, event: str, **data: Any) -> None:
         payload = {"event": event, "data": data}
@@ -101,6 +104,9 @@ class Orchestrator:
         if self.running_turn_for(conversation_id):
             raise TurnConflict(conversation_id)
         turn = ActiveTurn(id=turn_id, conversation_id=conversation_id)
+        conversation = self.store.get_conversation(conversation_id) or {}
+        if conversation.get("folder_id"):
+            turn.folder = self.store.get_folder(conversation["folder_id"], include_text=True)
         self.turns[turn.id] = turn
         self._running_by_conversation[conversation_id] = turn.id
         return turn
@@ -229,12 +235,13 @@ class Orchestrator:
             # Keep a finished turn around briefly so late reconnects can replay it.
             asyncio.get_running_loop().call_later(60, self.turns.pop, turn.id, None)
 
-    def _images(self, context: List[Dict[str, Any]]):
-        """Every image the user has shared so far in this conversation, newest last, capped."""
+    def _images(self, context: List[Dict[str, Any]], folder: Optional[Dict[str, Any]] = None):
+        """The folder's images, then every image the user has shared in this conversation; newest kept if capped."""
+        folder_atts = (folder or {}).get("attachments") or []
+        message_atts = [a for m in context if m["role"] == "user" for a in m.get("attachments") or []]
         images = [
             (self.settings.attachments_dir / a["filename"], a["mime"])
-            for m in context if m["role"] == "user"
-            for a in m.get("attachments") or [] if a["kind"] == "image"
+            for a in folder_atts + message_atts if a["kind"] == "image"
         ]
         return [(p, mime) for p, mime in images if p.exists()][-MAX_IMAGES_PER_CALL:]
 
@@ -250,13 +257,13 @@ class Orchestrator:
         try:
             stream = stream_speaker(
                 call.speaker,
-                call.prompt(context, turn_msgs),
-                system=call.system,
+                folder_prompt_prefix(turn.folder) + call.prompt(context, turn_msgs),
+                system=call.system + folder_system_note(turn.folder),
                 claude=self.settings.claude,
                 codex=self.settings.codex,
                 cwd=self.sandbox_dir,
                 web=call.web,
-                images=self._images(context),
+                images=self._images(context, turn.folder),
             )
             async with aclosing(stream) as events:
                 async for event in events:

@@ -65,6 +65,8 @@ if "SEARCH" in prompt and web:
                                             "phase": "final_answer"}})
     out({"type": "turn.completed", "usage": {}})
     sys.exit(0)
+if "FOLDERREPORT" in prompt:
+    answer(f"instructions={'<folder_instructions>' in full} files={full.count('<folder_files')} images={image_count}")
 if "REPORT" in prompt:
     answer(f"images={image_count} attachments={full.count('<attachment ')}")
 if "SLOW" in prompt:

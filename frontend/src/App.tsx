@@ -1,7 +1,8 @@
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
-import { ThreadList } from "@/components/assistant-ui/elements/thread-list.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { FolderChip, FolderPage } from "@/components/council/folder-page";
 import { ModelDot, ModelMessage } from "@/components/council/model-message";
+import { Sidebar } from "@/components/council/sidebar";
 import { TargetPicker } from "@/components/council/target-picker";
 import { ThemeToggle } from "@/components/council/theme-toggle";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -9,7 +10,7 @@ import { useCouncil } from "@/lib/council-store";
 import { CouncilRuntimeProvider } from "@/lib/runtime";
 import { cn } from "@/lib/utils";
 import { useAuiEvent } from "@assistant-ui/react";
-import { PanelLeftIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, PanelLeftIcon, XIcon } from "lucide-react";
 import { HealthButton, HealthPanel, UpdateNotice } from "@/components/council/health-panel";
 import { useState, type FC } from "react";
 
@@ -24,6 +25,9 @@ const Welcome: FC = () => (
       Claude and GPT share this conversation and can see each other's replies. Choose a mode and who answers below,
       or start a message with @claude or @gpt.
     </p>
+    <div className="mt-3">
+      <FolderChip />
+    </div>
   </div>
 );
 
@@ -59,16 +63,52 @@ const ErrorBanner: FC = () => {
 };
 
 const Header: FC<{ onToggleSidebar: () => void }> = ({ onToggleSidebar }) => {
+  const openFolderId = useCouncil((s) => s.openFolderId);
   const title = useCouncil((s) => s.conversations.find((c) => c.id === s.currentId)?.title ?? "New chat");
+  // The folder of the open chat, or of the new chat about to be created.
+  const folder = useCouncil((s) => {
+    const fid = s.currentId ? s.conversations.find((c) => c.id === s.currentId)?.folder_id : s.newChatFolderId;
+    return s.folders.find((f) => f.id === fid);
+  });
+  const openFolder = useCouncil((s) => s.openFolder);
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 px-3">
       <TooltipIconButton tooltip="Toggle sidebar" onClick={onToggleSidebar}>
         <PanelLeftIcon />
       </TooltipIconButton>
-      <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
+      <div className="flex min-w-0 flex-1 items-center gap-1 text-sm font-medium">
+        {openFolderId ? (
+          <span className="text-muted-foreground">Folder</span>
+        ) : (
+          <>
+            {folder && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openFolder(folder.id)}
+                  className="text-muted-foreground hover:text-foreground max-w-[40%] shrink-0 truncate"
+                >
+                  {folder.name}
+                </button>
+                <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" />
+              </>
+            )}
+            <span className="truncate">{title}</span>
+          </>
+        )}
+      </div>
       <HealthButton />
       <ThemeToggle />
     </header>
+  );
+};
+
+const MainArea: FC = () => {
+  const openFolderId = useCouncil((s) => s.openFolderId);
+  return (
+    <div className="min-h-0 flex-1">
+      {openFolderId ? <FolderPage folderId={openFolderId} /> : <Thread components={threadComponents} />}
+    </div>
   );
 };
 
@@ -95,7 +135,7 @@ export default function App() {
               AI Council
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-              <ThreadList />
+              <Sidebar />
             </div>
           </aside>
           {sidebarOpen && (
@@ -110,9 +150,7 @@ export default function App() {
             <Header onToggleSidebar={() => setSidebarOpen((o) => !o)} />
             <ErrorBanner />
             <UpdateNotice />
-            <div className="min-h-0 flex-1">
-              <Thread components={threadComponents} />
-            </div>
+            <MainArea />
           </main>
         </div>
       </CouncilRuntimeProvider>

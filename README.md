@@ -42,6 +42,12 @@ Every reply can be copied. Replies in the most recent turn can be regenerated: i
 
 Claude streams its reply as it is written. GPT replies show the model and reasoning effort from your Codex config, because Codex doesn't report which model it used. Codex sends each GPT reply only once it is complete, so GPT shows "thinking…" and then the whole reply appears at once.
 
+## Folders
+
+Folders group related conversations and give them shared context, much like Projects in ChatGPT. Create one with the folder button next to "New chat". On the folder's page you can name it, write instructions, and add reference files: text, PDFs or images. The instructions are added to every message both models receive in that folder's chats. The files are included too, so the models can always refer to them. Start a chat from the folder page or from the folder's menu in the sidebar, or move an existing chat in through its "Move to folder" menu.
+
+A folder's files can hold up to 250,000 characters of text in total, because they're sent with every message. The folder page shows how much you've used. Deleting a folder removes its instructions and files, but keeps its chats, which move back under Chats.
+
 ## Attachments
 
 Click the paperclip, or drag files onto the message box, to attach them to a message. You can send attachments with or without text.
