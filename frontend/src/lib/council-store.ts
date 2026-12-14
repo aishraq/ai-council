@@ -81,7 +81,8 @@ type CouncilState = {
   setMode: (mode: Mode) => void;
   setLead: (lead: Speaker) => void;
   setWeb: (web: boolean) => void;
-  send: (text: string) => Promise<void>;
+  send: (text: string, attachmentIds?: string[]) => Promise<void>;
+  setError: (error: string) => void;
   regenerateTurn: () => Promise<void>;
   regenerateMessage: (messageId: string) => Promise<void>;
   stop: () => Promise<void>;
@@ -280,7 +281,7 @@ export const useCouncil = create<CouncilState>((set, get) => {
       set({ web });
     },
 
-    send: async (rawText) => {
+    send: async (rawText, attachmentIds = []) => {
       const { text, targets: mentioned } = parseMentions(rawText);
       const { mode, lead, web } = get();
       // In the paired modes the first target leads (opens, argues for, or chairs); @mention picks the lead.
@@ -293,7 +294,7 @@ export const useCouncil = create<CouncilState>((set, get) => {
           cid = conv.id;
           set((s) => ({ currentId: conv.id, conversations: [conv, ...s.conversations], messagesById: { ...s.messagesById, [conv.id]: [] } }));
         }
-        const res = await api.startTurn(cid, text, targets, mode, web);
+        const res = await api.startTurn(cid, text, targets, mode, web, attachmentIds);
         if (!res.ok) {
           await readTurnEvents(res, () => {});
           return;
@@ -324,5 +325,6 @@ export const useCouncil = create<CouncilState>((set, get) => {
     },
 
     clearError: () => set({ error: null }),
+    setError: (error) => set({ error }),
   };
 });

@@ -40,6 +40,14 @@ Every reply can be copied. Replies in the most recent turn can be regenerated: i
 
 Claude streams its reply as it is written. GPT replies show the model and reasoning effort from your Codex config, because Codex doesn't report which model it used. Codex sends each GPT reply only once it is complete, so GPT shows "thinking…" and then the whole reply appears at once.
 
+## Attachments
+
+Click the paperclip, or drag files onto the message box, to attach them to a message. You can send attachments with or without text.
+
+Text files, code, CSV, JSON, Markdown and PDFs are read on your Mac, and their text is added to the shared conversation, so both models work from exactly the same content. Images (PNG, JPEG, GIF and WebP) are passed to each model directly, so both can see them. Everything you attach stays part of the conversation, and later messages can refer back to it.
+
+There are some limits. Files must be under 20 MB, and images under 5 MB. Each file contributes at most 100,000 characters of text; longer files are cut off, and the models are told so. Scanned PDFs contain no text to extract, so send screenshots of the pages instead. Word, PowerPoint and Excel files aren't supported yet, so export them to PDF or CSV first. Uploaded files are kept in `data/attachments/` and are deleted when you delete their conversation.
+
 ## Web search
 
 The globe button in the message box turns web search on or off. It's on by default and your choice is remembered. With it on, each model can search the web and open pages: Claude through Claude Code's web search and page-fetch tools, GPT through Codex's live search. You can ask about current events or paste a link and ask for a summary. While a model researches, its reply shows what it's doing. The finished reply has a line such as "Searched 2 queries · read 1 page" that expands into the list of searches and pages, and the answer cites its sources as links.

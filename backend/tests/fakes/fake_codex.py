@@ -4,8 +4,10 @@ import json
 import sys
 import time
 
+full = sys.stdin.read()
+image_count = sys.argv.count("-i")
 # Only the latest user message decides behaviour; earlier turns are history.
-prompt = sys.stdin.read().rsplit("[User]\n", 1)[-1]
+prompt = full.rsplit("[User]\n", 1)[-1]
 
 
 def out(obj):
@@ -26,6 +28,11 @@ if "SEARCH" in prompt and "--search" in sys.argv[1:sys.argv.index("exec")]:
                                             "action": {"type": "search", "query": "fake gpt query"}}})
     out({"type": "item.completed", "item": {"id": "f1", "type": "agent_message", "text": "GPT found it.",
                                             "phase": "final_answer"}})
+    out({"type": "turn.completed", "usage": {}})
+    sys.exit(0)
+if "REPORT" in prompt:
+    report = f"images={image_count} attachments={full.count('<attachment ')}"
+    out({"type": "item.completed", "item": {"id": "r", "type": "agent_message", "text": report}})
     out({"type": "turn.completed", "usage": {}})
     sys.exit(0)
 if "SLOW" in prompt:

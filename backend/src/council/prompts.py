@@ -75,7 +75,8 @@ def render_transcript(history: List[Dict[str, Any]]) -> str:
     """
     blocks: List[str] = []
     for msg in history:
-        content = (msg.get("content") or "").strip()
+        content = (msg.get("content") or "").strip() + _render_attachments(msg.get("attachments") or [])
+        content = content.strip()
         if not content or msg.get("status") in ("error", "streaming") or msg.get("intermediate"):
             continue
         name = NAMES.get(msg["author"], msg["author"])
@@ -85,6 +86,17 @@ def render_transcript(history: List[Dict[str, Any]]) -> str:
             content += "\n\n[reply was stopped before it finished]"
         blocks.append(f"[{name}]\n{content}")
     return "\n\n".join(blocks)
+
+
+def _render_attachments(attachments: List[Dict[str, Any]]) -> str:
+    parts: List[str] = []
+    for att in attachments:
+        if att.get("kind") == "text" and att.get("text"):
+            note = ' truncated="true"' if att.get("truncated") else ""
+            parts.append(f'<attachment name="{att["name"]}"{note}>\n{att["text"]}\n</attachment>')
+        elif att.get("kind") == "image":
+            parts.append(f"[Image attached: {att['name']}]")
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
 
 def build_prompt(history: List[Dict[str, Any]], speaker: str, instruction: Optional[str] = None) -> str:

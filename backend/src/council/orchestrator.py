@@ -71,6 +71,15 @@ class ActiveTurn:
                 self.subscribers.remove(queue)
 
 
+MAX_IMAGES_PER_CALL = 10
+
+
+def _public(msg: Dict[str, Any]) -> Dict[str, Any]:
+    """A message as sent to the browser: attachment text and file names stay on the server."""
+    atts = [{k: v for k, v in a.items() if k not in ("text", "filename")} for a in msg.get("attachments") or []]
+    return {**msg, "attachments": atts}
+
+
 def _title_from(text: str) -> str:
     first_line = text.strip().splitlines()[0] if text.strip() else DEFAULT_TITLE
     return first_line if len(first_line) <= 60 else first_line[:57].rstrip() + "..."
@@ -99,22 +108,24 @@ class Orchestrator:
     # starting turns
 
     def start_turn(self, conversation_id: str, text: str, targets: List[str], mode: str,
-                   web: bool = False) -> ActiveTurn:
+                   web: bool = False, attachment_ids: Optional[List[str]] = None) -> ActiveTurn:
         if self.running_turn_for(conversation_id):
             raise TurnConflict(conversation_id)
 
         conversation = self.store.get_conversation(conversation_id)
         if conversation and conversation["title"] == DEFAULT_TITLE:
-            self.store.rename_conversation(conversation_id, _title_from(text))
+            first = self.store.get_attachment(attachment_ids[0]) if attachment_ids else None
+            self.store.rename_conversation(conversation_id, _title_from(text or (first or {}).get("name", "")))
 
         speakers = speakers_for(mode, targets)
         turn_row = self.store.create_turn(conversation_id, mode, speakers, web)
         turn = self._begin(turn_row["id"], conversation_id)
         user_msg = self.store.add_message(conversation_id, turn.id, role="user", author="user", content=text)
-        context = self.store.list_messages(conversation_id)
+        user_msg["attachments"] = self.store.link_attachments(user_msg["id"], attachment_ids or [])
+        context = self.store.list_messages(conversation_id, include_text=True)
 
         turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=mode,
-                  user_message=user_msg, messages=[])
+                  user_message=_public(user_msg), messages=[])
         turn.task = asyncio.create_task(self._run(turn, context, plan(mode, speakers, web)))
         return turn
 
@@ -126,11 +137,11 @@ class Orchestrator:
         turn = self._begin(last["id"], conversation_id)
         self.store.delete_turn_replies(last["id"])
         self.store.finish_turn(last["id"], "running")
-        context = self.store.list_messages(conversation_id)
+        context = self.store.list_messages(conversation_id, include_text=True)
         user_msg = context[-1]
 
         turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=last["mode"],
-                  user_message=user_msg, messages=[])
+                  user_message=_public(user_msg), messages=[])
         turn.task = asyncio.create_task(self._run(turn, context, plan(last["mode"], last["targets"], last["web"])))
         return turn
 
@@ -148,7 +159,7 @@ class Orchestrator:
 
         # A fresh in-memory id: this is a run, not a new turn in the database.
         turn = self._begin(new_id(), cid)
-        all_msgs = self.store.list_messages(cid)
+        all_msgs = self.store.list_messages(cid, include_text=True)
         user_index = max(i for i, m in enumerate(all_msgs) if m["turn_id"] == last["id"] and m["role"] == "user")
         context = all_msgs[: user_index + 1]
 
@@ -156,7 +167,7 @@ class Orchestrator:
                                   activity=[])
         reset = self.store.get_message(message_id)
         turn.emit("turn_started", turn_id=turn.id, conversation_id=cid, mode="independent",
-                  user_message=context[-1], messages=[reset])
+                  user_message=_public(context[-1]), messages=[reset])
         step = plan("independent", [msg["author"]], last["web"])
         turn.task = asyncio.create_task(self._run(turn, context, step, reuse={msg["author"]: message_id}))
         return turn
@@ -218,6 +229,15 @@ class Orchestrator:
             # Keep a finished turn around briefly so late reconnects can replay it.
             asyncio.get_running_loop().call_later(60, self.turns.pop, turn.id, None)
 
+    def _images(self, context: List[Dict[str, Any]]):
+        """Every image the user has shared so far in this conversation, newest last, capped."""
+        images = [
+            (self.settings.attachments_dir / a["filename"], a["mime"])
+            for m in context if m["role"] == "user"
+            for a in m.get("attachments") or [] if a["kind"] == "image"
+        ]
+        return [(p, mime) for p, mime in images if p.exists()][-MAX_IMAGES_PER_CALL:]
+
     async def _run_call(self, turn: ActiveTurn, call: Call, msg: Dict[str, Any],
                         context: List[Dict[str, Any]], turn_msgs: List[Dict[str, Any]]) -> None:
         started = time.perf_counter()
@@ -236,6 +256,7 @@ class Orchestrator:
                 codex=self.settings.codex,
                 cwd=self.sandbox_dir,
                 web=call.web,
+                images=self._images(context),
             )
             async with aclosing(stream) as events:
                 async for event in events:

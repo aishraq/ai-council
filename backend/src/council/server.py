@@ -8,16 +8,19 @@ import tempfile
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .attachments import ACCEPT, MAX_UPLOAD_BYTES, UnsupportedAttachment, extract
 from .config import Settings, load_settings
 from .modes import MODES
 from .orchestrator import ActiveTurn, NotRegenerable, Orchestrator, TurnConflict
 from .providers import SPEAKERS, codex_effective_model
-from .store import Store
+from .store import Store, new_id
 
 
 BUSY = "A reply is already being generated in this conversation"
@@ -32,10 +35,11 @@ class RenameConversation(BaseModel):
 
 
 class NewTurn(BaseModel):
-    text: str = Field(min_length=1)
+    text: str = ""
     targets: List[str] = Field(default_factory=lambda: ["claude", "gpt"])
     mode: str = "independent"
     web: bool = False
+    attachment_ids: List[str] = Field(default_factory=list)
 
 
 def _sse(payload: Dict[str, Any]) -> str:
@@ -64,6 +68,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         store.recover_interrupted()
         # An empty directory the CLIs run in, so there is nothing nearby to read.
         sandbox = tempfile.TemporaryDirectory(prefix="ai-council-sandbox-")
+        settings.attachments_dir.mkdir(parents=True, exist_ok=True)
         app.state.store = store
         app.state.orchestrator = Orchestrator(store, settings, sandbox.name)
         try:
@@ -94,6 +99,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             "gpt": {"available": shutil.which(settings.codex.command) is not None,
                     "model": codex_effective_model(settings.codex)},
             "modes": list(MODES),
+            "attachments": {"accept": ACCEPT, "max_bytes": MAX_UPLOAD_BYTES},
         }
 
     @app.get("/api/conversations")
@@ -122,18 +128,23 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if running and running.task:
             orchestrator().stop_turn(running.id)
             await running.task
+        files = store().conversation_attachment_files(cid)
         store().delete_conversation(cid)
+        for name in files:
+            (settings.attachments_dir / name).unlink(missing_ok=True)
 
     @app.post("/api/conversations/{cid}/turns")
     async def new_turn(cid: str, body: NewTurn) -> StreamingResponse:
         require_conversation(cid)
+        if not body.text.strip() and not body.attachment_ids:
+            raise HTTPException(422, "Send some text or at least one attachment")
         targets = list(dict.fromkeys(body.targets))
         if not targets or any(t not in SPEAKERS for t in targets):
             raise HTTPException(422, f"targets must be a non-empty subset of {list(SPEAKERS)}")
         if body.mode not in MODES:
             raise HTTPException(422, f"mode must be one of {list(MODES)}")
         try:
-            turn = orchestrator().start_turn(cid, body.text, targets, body.mode, body.web)
+            turn = orchestrator().start_turn(cid, body.text, targets, body.mode, body.web, body.attachment_ids)
         except TurnConflict:
             raise HTTPException(409, BUSY)
         return _sse_response(turn)
@@ -160,6 +171,29 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         except NotRegenerable as exc:
             raise HTTPException(400, str(exc))
         return _sse_response(turn)
+
+    @app.post("/api/attachments", status_code=201)
+    async def upload_attachment(file: UploadFile = File(...)) -> Dict[str, Any]:
+        data = await file.read(MAX_UPLOAD_BYTES + 1)
+        name = Path(file.filename or "file").name
+        try:
+            info = extract(name, data, file.content_type)
+        except UnsupportedAttachment as exc:
+            raise HTTPException(415, str(exc))
+        aid = new_id()
+        filename = aid + Path(name).suffix.lower()
+        (settings.attachments_dir / filename).write_bytes(data)
+        row = store().add_attachment(attachment_id=aid, name=name, mime=info.mime, size=len(data),
+                                     kind=info.kind, filename=filename, text=info.text, truncated=info.truncated)
+        return {k: v for k, v in row.items() if k != "filename"}
+
+    @app.get("/api/attachments/{aid}/content")
+    async def attachment_content(aid: str) -> FileResponse:
+        row = store().get_attachment(aid)
+        if not row:
+            raise HTTPException(404, "Attachment not found")
+        return FileResponse(settings.attachments_dir / row["filename"], media_type=row["mime"], filename=row["name"],
+                            content_disposition_type="inline")
 
     @app.get("/api/turns/{tid}/events")
     async def turn_events(tid: str) -> StreamingResponse:

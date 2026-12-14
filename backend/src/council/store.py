@@ -1,4 +1,4 @@
-"""SQLite persistence for conversations, turns and messages."""
+"""SQLite persistence for conversations, turns, messages and attachments."""
 
 from __future__ import annotations
 
@@ -47,7 +47,21 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY,
+    message_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('text', 'image')),
+    filename TEXT NOT NULL,
+    text TEXT,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages (conversation_id, seq);
+CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments (message_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations (updated_at);
 """
 
@@ -70,6 +84,16 @@ def _bool_fields(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if isinstance(row.get("activity"), str):
             row["activity"] = json.loads(row["activity"] or "[]")
     return row
+
+
+def _attachment_view(row: Dict[str, Any], include_text: bool, keep_internal: bool = False) -> Dict[str, Any]:
+    view = {k: row[k] for k in ("id", "message_id", "name", "mime", "size", "kind")}
+    view["truncated"] = bool(row["truncated"])
+    if include_text:
+        view["text"] = row["text"]
+    if keep_internal or include_text:
+        view["filename"] = row["filename"]
+    return view
 
 
 class Store:
@@ -202,9 +226,48 @@ class Store:
         sql = f"UPDATE messages SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?"
         self._exec(sql, tuple(fields[c] for c in cols) + (mid,))
 
-    def list_messages(self, cid: str) -> List[Dict[str, Any]]:
-        rows = self._all("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq", (cid,))
-        return [_bool_fields(r) for r in rows]  # type: ignore[misc]
+    def list_messages(self, cid: str, include_text: bool = False) -> List[Dict[str, Any]]:
+        """Messages in order, each with its attachments (their extracted text only if asked for)."""
+        rows = [_bool_fields(r) for r in self._all(
+            "SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq", (cid,))]
+        by_message: Dict[str, List[Dict[str, Any]]] = {}
+        for att in self._all(
+            "SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id"
+            " WHERE m.conversation_id = ? ORDER BY a.created_at", (cid,)
+        ):
+            by_message.setdefault(att["message_id"], []).append(_attachment_view(att, include_text))
+        for row in rows:
+            row["attachments"] = by_message.get(row["id"], [])  # type: ignore[index]
+        return rows  # type: ignore[return-value]
+
+    # attachments
+
+    def add_attachment(self, *, name: str, mime: str, size: int, kind: str, filename: str,
+                       text: Optional[str], truncated: bool, attachment_id: Optional[str] = None) -> Dict[str, Any]:
+        aid = attachment_id or new_id()
+        self._exec(
+            "INSERT INTO attachments (id, name, mime, size, kind, filename, text, truncated, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (aid, name, mime, size, kind, filename, text, int(truncated), _now()),
+        )
+        return self.get_attachment(aid)  # type: ignore[return-value]
+
+    def get_attachment(self, aid: str, include_text: bool = False) -> Optional[Dict[str, Any]]:
+        row = self._one("SELECT * FROM attachments WHERE id = ?", (aid,))
+        return _attachment_view(row, include_text, keep_internal=True) if row else None
+
+    def link_attachments(self, message_id: str, ids: List[str]) -> List[Dict[str, Any]]:
+        """Attach uploaded, not-yet-sent files to a message. Unknown or already-used ids are ignored."""
+        for aid in ids:
+            self._exec("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL", (message_id, aid))
+        rows = self._all("SELECT * FROM attachments WHERE message_id = ? ORDER BY created_at", (message_id,))
+        return [_attachment_view(r, False) for r in rows]
+
+    def conversation_attachment_files(self, cid: str) -> List[str]:
+        rows = self._all(
+            "SELECT a.filename FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.conversation_id = ?",
+            (cid,))
+        return [r["filename"] for r in rows]
 
     def delete_turn_replies(self, turn_id: str) -> List[str]:
         """Remove a turn's assistant messages (for regenerating it); returns the deleted ids."""

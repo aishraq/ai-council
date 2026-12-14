@@ -4,8 +4,16 @@ import json
 import sys
 import time
 
+# The prompt arrives as one stream-json user message: image blocks, then the text.
+raw = sys.stdin.read()
+try:
+    blocks = json.loads(raw.splitlines()[0])["message"]["content"]
+    full = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    image_count = sum(1 for b in blocks if b.get("type") == "image")
+except (ValueError, KeyError, IndexError):
+    full, image_count = raw, 0
 # Only the latest user message decides behaviour; earlier turns are history.
-prompt = sys.stdin.read().rsplit("[User]\n", 1)[-1]
+prompt = full.rsplit("[User]\n", 1)[-1]
 
 
 def out(obj):
@@ -33,6 +41,11 @@ if "SEARCH" in prompt and "WebSearch" in tools:
     out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
                                             "delta": {"type": "text_delta", "text": "Found it [source](https://example.com/a)."}}})
     out({"type": "result", "is_error": False, "result": "Found it [source](https://example.com/a)."})
+    sys.exit(0)
+
+if "REPORT" in prompt:
+    report = f"images={image_count} attachments={full.count('<attachment ')}"
+    out({"type": "result", "is_error": False, "result": report})
     sys.exit(0)
 
 chunks = ["Hello ", "from ", "fake ", "Claude."]

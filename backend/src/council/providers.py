@@ -9,6 +9,7 @@ With web access on, the only tools they get are web search and page fetching.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -155,6 +156,7 @@ def claude_command(cfg: ProviderConfig, system: str, web: bool = False) -> List[
     cmd = [
         cfg.command,
         "-p",
+        "--input-format", "stream-json",  # the prompt goes in as a message, so images can ride along
         "--output-format", "stream-json",
         "--include-partial-messages",
         "--verbose",
@@ -178,6 +180,20 @@ def claude_command(cfg: ProviderConfig, system: str, web: bool = False) -> List[
     return cmd
 
 
+Image = tuple  # (path, mime)
+
+
+def claude_input(prompt: str, images: Optional[List[Image]] = None) -> str:
+    """One stream-json user message: the images as base64 blocks, then the prompt text."""
+    blocks: List[Dict[str, Any]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": mime,
+                                     "data": base64.b64encode(Path(path).read_bytes()).decode()}}
+        for path, mime in images or []
+    ]
+    blocks.append({"type": "text", "text": prompt})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}) + "\n"
+
+
 async def stream_claude(
     prompt: str,
     *,
@@ -186,6 +202,7 @@ async def stream_claude(
     cwd: str,
     env: Optional[Dict[str, str]] = None,
     web: bool = False,
+    images: Optional[List[Image]] = None,
 ) -> AsyncIterator[StreamEvent]:
     """Stream text deltas and web activity from Claude Code, then a Final with the reply.
 
@@ -198,7 +215,8 @@ async def stream_claude(
     meta: Dict[str, Any] = {"model": cfg.model}
     result_text: Optional[str] = None
 
-    async with aclosing(_stream_process("claude", cmd, prompt, cwd, env or child_env())) as lines:
+    stdin = claude_input(prompt, images)
+    async with aclosing(_stream_process("claude", cmd, stdin, cwd, env or child_env())) as lines:
         async for line in lines:
             event = _parse_json_line(line)
             if event is None:
@@ -236,7 +254,8 @@ async def stream_claude(
     yield Final(sanitize_provider_output(final), meta)
 
 
-def codex_command(cfg: ProviderConfig, cwd: str, web: bool = False) -> List[str]:
+def codex_command(cfg: ProviderConfig, cwd: str, web: bool = False,
+                  images: Optional[List[Image]] = None) -> List[str]:
     # --search is a top-level flag: it must come before the exec subcommand.
     cmd = [cfg.command] + (["--search"] if web else []) + [
         "exec",
@@ -253,7 +272,10 @@ def codex_command(cfg: ProviderConfig, cwd: str, web: bool = False) -> List[str]
         cmd += ["-m", cfg.model]
     if cfg.effort:
         cmd += ["-c", f'model_reasoning_effort="{cfg.effort}"']
-    cmd.append("-")  # prompt from stdin
+    for path, _mime in images or []:
+        cmd += ["-i", str(path)]
+    # "--" stops -i (which takes several values) from swallowing "-", the prompt-from-stdin marker.
+    cmd += ["--", "-"]
     return cmd
 
 
@@ -301,12 +323,13 @@ async def stream_codex(
     cwd: str,
     env: Optional[Dict[str, str]] = None,
     web: bool = False,
+    images: Optional[List[Image]] = None,
 ) -> AsyncIterator[StreamEvent]:
     """Codex exec reports whole messages, not token deltas; each one is yielded as it completes.
 
     Messages in the "commentary" phase are narration between steps and are left out.
     """
-    cmd = codex_command(cfg, cwd, web)
+    cmd = codex_command(cfg, cwd, web, images)
     started = time.perf_counter()
     parts: List[str] = []
     meta: Dict[str, Any] = {"model": codex_effective_model(cfg)}
@@ -347,9 +370,10 @@ SPEAKERS = ("claude", "gpt")
 
 
 def stream_speaker(speaker: str, prompt: str, *, system: str, claude: ProviderConfig,
-                   codex: ProviderConfig, cwd: str, web: bool = False) -> AsyncIterator[StreamEvent]:
+                   codex: ProviderConfig, cwd: str, web: bool = False,
+                   images: Optional[List[Image]] = None) -> AsyncIterator[StreamEvent]:
     if speaker == "claude":
-        return stream_claude(prompt, system=system, cfg=claude, cwd=cwd, web=web)
+        return stream_claude(prompt, system=system, cfg=claude, cwd=cwd, web=web, images=images)
     if speaker == "gpt":
-        return stream_codex(prompt, system=system, cfg=codex, cwd=cwd, web=web)
+        return stream_codex(prompt, system=system, cfg=codex, cwd=cwd, web=web, images=images)
     raise ValueError(f"Unknown speaker: {speaker}")

@@ -3,6 +3,14 @@ export type Author = Speaker | "user";
 export type MessageStatus = "streaming" | "complete" | "stopped" | "error";
 export type Mode = "independent" | "brainstorm" | "debate" | "council";
 export type WebActivity = { kind: "search" | "fetch"; detail: string };
+export type Attachment = {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: "text" | "image";
+  truncated: boolean;
+};
 
 export type Conversation = {
   id: string;
@@ -25,6 +33,7 @@ export type Message = {
   duration_ms: number | null;
   intermediate: boolean;
   activity: WebActivity[];
+  attachments: Attachment[];
   created_at: string;
 };
 
@@ -91,12 +100,24 @@ export const api = {
   stopTurn: (turnId: string) =>
     fetch(`/api/turns/${turnId}/stop`, { method: "POST" }).then(json<{ stopped: boolean }>),
 
-  startTurn: (conversationId: string, text: string, targets: Speaker[], mode: Mode, web: boolean) =>
+  startTurn: (
+    conversationId: string,
+    text: string,
+    targets: Speaker[],
+    mode: Mode,
+    web: boolean,
+    attachmentIds: string[],
+  ) =>
     fetch(`/api/conversations/${conversationId}/turns`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text, targets, mode, web }),
+      body: JSON.stringify({ text, targets, mode, web, attachment_ids: attachmentIds }),
     }),
+  uploadAttachment: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return fetch("/api/attachments", { method: "POST", body }).then(json<Attachment>);
+  },
   regenerateTurn: (conversationId: string) =>
     fetch(`/api/conversations/${conversationId}/regenerate`, { method: "POST" }),
   regenerateMessage: (messageId: string) => fetch(`/api/messages/${messageId}/regenerate`, { method: "POST" }),

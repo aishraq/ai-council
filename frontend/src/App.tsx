@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useCouncil } from "@/lib/council-store";
 import { CouncilRuntimeProvider } from "@/lib/runtime";
 import { cn } from "@/lib/utils";
+import { useAuiEvent } from "@assistant-ui/react";
 import { PanelLeftIcon, XIcon } from "lucide-react";
 import { useState, type FC } from "react";
 
@@ -29,6 +30,17 @@ const threadComponents = {
   AssistantMessage: ModelMessage,
   ComposerExtra: TargetPicker,
   Welcome,
+};
+
+/** assistant-ui drops files outside the accepted types before our adapter sees them; say so. */
+const AttachmentErrorListener: FC = () => {
+  const setError = useCouncil((s) => s.setError);
+  useAuiEvent("composer.attachmentAddError", (event) => {
+    if (event.reason === "not-accepted") {
+      setError("That file type isn't supported yet. Use text, code, CSV, JSON, Markdown, PDF or an image.");
+    }
+  });
+  return null;
 };
 
 const ErrorBanner: FC = () => {
@@ -64,6 +76,7 @@ export default function App() {
   return (
     <TooltipProvider>
       <CouncilRuntimeProvider>
+        <AttachmentErrorListener />
         <div className="bg-background text-foreground flex h-full overflow-hidden">
           {/* Sidebar: inline on wide screens, an overlay on narrow ones */}
           <aside

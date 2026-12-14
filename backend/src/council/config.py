@@ -39,6 +39,10 @@ class Settings:
     def db_path(self) -> Path:
         return self.data_dir / "council.sqlite3"
 
+    @property
+    def attachments_dir(self) -> Path:
+        return self.data_dir / "attachments"
+
 
 def _apply_provider(target: ProviderConfig, raw: object) -> None:
     if not isinstance(raw, dict):

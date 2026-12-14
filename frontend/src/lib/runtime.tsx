@@ -6,6 +6,7 @@ import {
 } from "@assistant-ui/react";
 import { useEffect, useMemo, type ReactNode } from "react";
 import type { Message } from "./api";
+import { councilAttachmentAdapter, toUiAttachment } from "./attachments";
 import { useCouncil } from "./council-store";
 
 const NEW_THREAD_ID = "__new__";
@@ -42,6 +43,7 @@ function convertMessage(m: Message): ThreadMessageLike {
     content: [{ type: "text", text: m.content }],
     createdAt: new Date(m.created_at),
     ...(m.role === "assistant" ? { status: toStatus(m) } : {}),
+    ...(m.role === "user" && m.attachments?.length ? { attachments: m.attachments.map(toUiAttachment) } : {}),
     metadata: { custom },
   };
 }
@@ -84,10 +86,12 @@ export function CouncilRuntimeProvider({ children }: { children: ReactNode }) {
     convertMessage,
     onNew: async (message) => {
       const text = textOf(message);
-      if (text) await send(text);
+      const attachmentIds = (message.attachments ?? []).map((a) => a.id);
+      if (text || attachmentIds.length) await send(text, attachmentIds);
     },
     onCancel: stop,
     adapters: {
+      attachments: councilAttachmentAdapter,
       threadList: {
         threadId: currentId ?? NEW_THREAD_ID,
         isLoading: !conversationsLoaded,
