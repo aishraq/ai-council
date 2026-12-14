@@ -21,9 +21,16 @@ _BASE = (
     "and another AI model, {other}. Everyone sees the same transcript, in which each turn is "
     "labelled with its speaker. You may agree with, build on or disagree with what the other "
     "model said, and you should refer to it by name when you do.\n\n"
-    "This is a thinking conversation, not a coding task. You have no tools and cannot read files, "
-    "browse or run commands, so do not offer to. Write in Markdown. Do not start your reply with "
-    "your own name or a speaker label."
+    "This is a thinking conversation, not a coding task. {tools} Write in Markdown. Do not start "
+    "your reply with your own name or a speaker label."
+)
+
+_TOOLS_OFF = "You have no tools and cannot read files, browse or run commands, so do not offer to."
+_TOOLS_WEB = (
+    "You can search the web and open web pages, and nothing else: you cannot read files or run "
+    "commands. Use the web when the question needs current or specific facts, or when the user "
+    "gives you a link, rather than answering from memory. Cite the sources you relied on as "
+    "Markdown links. Do not narrate your searching; just give the answer."
 )
 
 _MODE_NOTES = {
@@ -54,10 +61,11 @@ DEBATE_SIDES = {
 }
 
 
-def system_prompt(speaker: str, mode: str, side: Optional[str] = None) -> str:
+def system_prompt(speaker: str, mode: str, side: Optional[str] = None, web: bool = False) -> str:
     me, other = NAMES[speaker], NAMES[other_speaker(speaker)]
     note = _MODE_NOTES[mode].format(other=other, side=DEBATE_SIDES.get(side or "", ""))
-    return _BASE.format(me=me, other=other) + "\n\n" + note
+    base = _BASE.format(me=me, other=other, tools=_TOOLS_WEB if web else _TOOLS_OFF)
+    return base + "\n\n" + note
 
 
 def render_transcript(history: List[Dict[str, Any]]) -> str:

@@ -38,11 +38,17 @@ In the three paired modes the selector picks the lead model instead: who opens t
 
 Every reply can be copied. Replies in the most recent turn can be regenerated: in Chat mode the button reruns just that model's reply, and in the other modes it reruns the whole turn. The stop button halts a reply and keeps whatever text had arrived. Closing or reloading the tab does not stop a reply. Open the conversation again and it carries on streaming.
 
-Claude streams its reply as it is written. Codex sends each GPT reply only once it is complete, so GPT shows "thinking…" and then the whole reply appears at once.
+Claude streams its reply as it is written. GPT replies show the model and reasoning effort from your Codex config, because Codex doesn't report which model it used. Codex sends each GPT reply only once it is complete, so GPT shows "thinking…" and then the whole reply appears at once.
 
-## Read-only by design
+## Web search
 
-This is a tool for thinking, not a coding agent, so both models run with no ability to touch your machine. Claude runs with every built-in tool and MCP server turned off and without your personal settings or hooks. Codex runs in its read-only sandbox with MCP servers turned off. Both run from an empty temporary folder and keep no session files.
+The globe button in the message box turns web search on or off. It's on by default and your choice is remembered. With it on, each model can search the web and open pages: Claude through Claude Code's web search and page-fetch tools, GPT through Codex's live search. You can ask about current events or paste a link and ask for a summary. While a model researches, its reply shows what it's doing. The finished reply has a line such as "Searched 2 queries · read 1 page" that expands into the list of searches and pages, and the answer cites its sources as links.
+
+Each model searches independently, so they can end up reading different pages. Some sites block one provider's fetcher but not the other's. When that happens, the model says so.
+
+## No access to your machine
+
+This is a tool for thinking, not a coding agent, so neither model can touch your machine. Claude gets no tools at all, or only its two web tools when web search is on. It never gets file or shell tools, and it runs without MCP servers or your personal settings and hooks. Codex runs in its read-only sandbox with MCP servers turned off, plus live search when web search is on. Both run from an empty temporary folder and keep no session files.
 
 Both CLIs are also started with every `ANTHROPIC_*`, `OPENAI_*` and `CODEX_API_KEY` environment variable removed. That matters if your shell exports an API key: when `claude -p` finds `ANTHROPIC_API_KEY`, it bills the API instead of your subscription. Removing the key forces both CLIs onto your subscription logins.
 

@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 from .config import Settings
 from .exceptions import ProviderError
 from .modes import Call, Step, plan, speakers_for
-from .providers import Final, TextDelta, stream_speaker
+from .providers import Activity, Final, TextDelta, stream_speaker
 from .store import DEFAULT_TITLE, Store, new_id
 
 
@@ -98,7 +98,8 @@ class Orchestrator:
 
     # starting turns
 
-    def start_turn(self, conversation_id: str, text: str, targets: List[str], mode: str) -> ActiveTurn:
+    def start_turn(self, conversation_id: str, text: str, targets: List[str], mode: str,
+                   web: bool = False) -> ActiveTurn:
         if self.running_turn_for(conversation_id):
             raise TurnConflict(conversation_id)
 
@@ -107,14 +108,14 @@ class Orchestrator:
             self.store.rename_conversation(conversation_id, _title_from(text))
 
         speakers = speakers_for(mode, targets)
-        turn_row = self.store.create_turn(conversation_id, mode, speakers)
+        turn_row = self.store.create_turn(conversation_id, mode, speakers, web)
         turn = self._begin(turn_row["id"], conversation_id)
         user_msg = self.store.add_message(conversation_id, turn.id, role="user", author="user", content=text)
         context = self.store.list_messages(conversation_id)
 
         turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=mode,
                   user_message=user_msg, messages=[])
-        turn.task = asyncio.create_task(self._run(turn, context, plan(mode, speakers)))
+        turn.task = asyncio.create_task(self._run(turn, context, plan(mode, speakers, web)))
         return turn
 
     def regenerate_turn(self, conversation_id: str) -> ActiveTurn:
@@ -130,7 +131,7 @@ class Orchestrator:
 
         turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=last["mode"],
                   user_message=user_msg, messages=[])
-        turn.task = asyncio.create_task(self._run(turn, context, plan(last["mode"], last["targets"])))
+        turn.task = asyncio.create_task(self._run(turn, context, plan(last["mode"], last["targets"], last["web"])))
         return turn
 
     def regenerate_message(self, message_id: str) -> ActiveTurn:
@@ -151,11 +152,12 @@ class Orchestrator:
         user_index = max(i for i, m in enumerate(all_msgs) if m["turn_id"] == last["id"] and m["role"] == "user")
         context = all_msgs[: user_index + 1]
 
-        self.store.update_message(message_id, content="", status="streaming", error=None, duration_ms=None)
+        self.store.update_message(message_id, content="", status="streaming", error=None, duration_ms=None,
+                                  activity=[])
         reset = self.store.get_message(message_id)
         turn.emit("turn_started", turn_id=turn.id, conversation_id=cid, mode="independent",
                   user_message=context[-1], messages=[reset])
-        step = plan("independent", [msg["author"]])
+        step = plan("independent", [msg["author"]], last["web"])
         turn.task = asyncio.create_task(self._run(turn, context, step, reuse={msg["author"]: message_id}))
         return turn
 
@@ -223,6 +225,7 @@ class Orchestrator:
         model: Optional[str] = None
         status = "streaming"
         error: Optional[str] = None
+        activity: List[Dict[str, str]] = []
 
         try:
             stream = stream_speaker(
@@ -232,12 +235,20 @@ class Orchestrator:
                 claude=self.settings.claude,
                 codex=self.settings.codex,
                 cwd=self.sandbox_dir,
+                web=call.web,
             )
             async with aclosing(stream) as events:
                 async for event in events:
                     if isinstance(event, TextDelta):
                         text += event.text
                         turn.emit("delta", message_id=msg["id"], text=event.text)
+                    elif isinstance(event, Activity):
+                        # Text before a web step is narration ("let me check"); the answer follows it.
+                        reset = bool(text)
+                        text = ""
+                        activity.append({"kind": event.kind, "detail": event.detail})
+                        turn.emit("activity", message_id=msg["id"], kind=event.kind, detail=event.detail,
+                                  reset=reset)
                     elif isinstance(event, Final):
                         text = event.text
                         model = event.meta.get("model")
@@ -252,6 +263,6 @@ class Orchestrator:
         finally:
             duration_ms = int((time.perf_counter() - started) * 1000)
             self.store.update_message(msg["id"], content=text, status=status, error=error,
-                                      model=model, duration_ms=duration_ms)
+                                      model=model, duration_ms=duration_ms, activity=activity)
             turn.emit("message_done", message_id=msg["id"], status=status, content=text,
                       error=error, model=model, duration_ms=duration_ms)

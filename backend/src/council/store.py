@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS turns (
     conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     mode TEXT NOT NULL,
     targets TEXT NOT NULL,
+    web INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS messages (
     error TEXT,
     duration_ms INTEGER,
     intermediate INTEGER NOT NULL DEFAULT 0,
+    activity TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 
@@ -61,8 +63,12 @@ def new_id() -> str:
 
 
 def _bool_fields(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    if row is not None and "intermediate" in row:
-        row["intermediate"] = bool(row["intermediate"])
+    """Decode the columns SQLite stores as integers or JSON text."""
+    if row is not None:
+        if "intermediate" in row:
+            row["intermediate"] = bool(row["intermediate"])
+        if isinstance(row.get("activity"), str):
+            row["activity"] = json.loads(row["activity"] or "[]")
     return row
 
 
@@ -79,9 +85,18 @@ class Store:
 
     def _migrate(self) -> None:
         """Add columns introduced after the first schema, for databases created earlier."""
-        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(messages)")}
-        if "intermediate" not in columns:
-            self._db.execute("ALTER TABLE messages ADD COLUMN intermediate INTEGER NOT NULL DEFAULT 0")
+        added = {
+            "messages": {
+                "intermediate": "INTEGER NOT NULL DEFAULT 0",
+                "activity": "TEXT NOT NULL DEFAULT '[]'",
+            },
+            "turns": {"web": "INTEGER NOT NULL DEFAULT 0"},
+        }
+        for table, columns in added.items():
+            existing = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            for name, decl in columns.items():
+                if name not in existing:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     def close(self) -> None:
         self._db.close()
@@ -125,13 +140,14 @@ class Store:
 
     # turns
 
-    def create_turn(self, cid: str, mode: str, targets: List[str]) -> Dict[str, Any]:
+    def create_turn(self, cid: str, mode: str, targets: List[str], web: bool = False) -> Dict[str, Any]:
         tid = new_id()
         self._exec(
-            "INSERT INTO turns (id, conversation_id, mode, targets, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (tid, cid, mode, json.dumps(targets), "running", _now()),
+            "INSERT INTO turns (id, conversation_id, mode, targets, web, status, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tid, cid, mode, json.dumps(targets), int(web), "running", _now()),
         )
-        return {"id": tid, "conversation_id": cid, "mode": mode, "targets": targets, "status": "running"}
+        return {"id": tid, "conversation_id": cid, "mode": mode, "targets": targets, "web": web, "status": "running"}
 
     def finish_turn(self, tid: str, status: str) -> None:
         self._exec("UPDATE turns SET status = ? WHERE id = ?", (status, tid))
@@ -140,6 +156,7 @@ class Store:
         row = self._one("SELECT * FROM turns WHERE id = ?", (tid,))
         if row:
             row["targets"] = json.loads(row["targets"])
+            row["web"] = bool(row["web"])
         return row
 
     def last_turn(self, cid: str) -> Optional[Dict[str, Any]]:
@@ -176,10 +193,12 @@ class Store:
         return _bool_fields(self._one("SELECT * FROM messages WHERE id = ?", (mid,)))
 
     def update_message(self, mid: str, **fields: Any) -> None:
-        allowed = {"content", "status", "error", "model", "duration_ms", "label"}
+        allowed = {"content", "status", "error", "model", "duration_ms", "label", "activity"}
         cols = [k for k in fields if k in allowed]
         if not cols:
             return
+        if "activity" in fields:
+            fields = {**fields, "activity": json.dumps(fields["activity"])}
         sql = f"UPDATE messages SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?"
         self._exec(sql, tuple(fields[c] for c in cols) + (mid,))
 

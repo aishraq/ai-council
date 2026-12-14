@@ -11,6 +11,15 @@ FAKE_CLAUDE = str(FAKES / "fake_claude.py")
 FAKE_CODEX = str(FAKES / "fake_codex.py")
 
 
+@pytest.fixture(autouse=True)
+def isolated_codex_home(tmp_path, monkeypatch):
+    """Keep tests from reading the real ~/.codex/config.toml."""
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def settings(tmp_path):
     return Settings(

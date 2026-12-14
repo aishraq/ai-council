@@ -4,6 +4,7 @@ import { api, readTurnEvents, type Conversation, type Message, type Mode, type S
 const TARGETS_KEY = "ai-council:targets";
 const MODE_KEY = "ai-council:mode";
 const LEAD_KEY = "ai-council:lead";
+const WEB_KEY = "ai-council:web";
 const MODES: Mode[] = ["independent", "brainstorm", "debate", "council"];
 
 function load<T>(key: string, valid: (v: unknown) => v is T, fallback: T): T {
@@ -68,6 +69,7 @@ type CouncilState = {
   targets: Speaker[];
   mode: Mode;
   lead: Speaker;
+  web: boolean;
   error: string | null;
 
   refreshConversations: () => Promise<void>;
@@ -78,6 +80,7 @@ type CouncilState = {
   setTargets: (targets: Speaker[]) => void;
   setMode: (mode: Mode) => void;
   setLead: (lead: Speaker) => void;
+  setWeb: (web: boolean) => void;
   send: (text: string) => Promise<void>;
   regenerateTurn: () => Promise<void>;
   regenerateMessage: (messageId: string) => Promise<void>;
@@ -107,12 +110,26 @@ export const useCouncil = create<CouncilState>((set, get) => {
         patchMessages(cid, (list) =>
           upsert(
             list.filter((m) => !(m.turn_id === e.data.turn_id && m.role === "assistant")),
-            [e.data.user_message, ...e.data.messages.map((m) => ({ ...m, content: "" }))],
+            [e.data.user_message, ...e.data.messages.map((m) => ({ ...m, content: "", activity: [] }))],
           ),
         );
         break;
       case "message_started":
-        patchMessages(cid, (list) => upsert(list, [{ ...e.data.message, content: "" }]));
+        patchMessages(cid, (list) => upsert(list, [{ ...e.data.message, content: "", activity: [] }]));
+        break;
+      case "activity":
+        patchMessages(cid, (list) =>
+          list.map((m) =>
+            m.id === e.data.message_id
+              ? {
+                  ...m,
+                  // Text before a web step was narration; the answer streams in after it.
+                  content: e.data.reset ? "" : m.content,
+                  activity: [...(m.activity ?? []), { kind: e.data.kind, detail: e.data.detail }],
+                }
+              : m,
+          ),
+        );
         break;
       case "delta":
         patchMessages(cid, (list) =>
@@ -193,6 +210,7 @@ export const useCouncil = create<CouncilState>((set, get) => {
     targets: loadTargets(),
     mode: load(MODE_KEY, isMode, "independent"),
     lead: load(LEAD_KEY, isSpeaker, "claude"),
+    web: load(WEB_KEY, (v): v is boolean => typeof v === "boolean", true),
     error: null,
 
     refreshConversations: async () => {
@@ -257,9 +275,14 @@ export const useCouncil = create<CouncilState>((set, get) => {
       set({ lead });
     },
 
+    setWeb: (web) => {
+      save(WEB_KEY, web);
+      set({ web });
+    },
+
     send: async (rawText) => {
       const { text, targets: mentioned } = parseMentions(rawText);
-      const { mode, lead } = get();
+      const { mode, lead, web } = get();
       // In the paired modes the first target leads (opens, argues for, or chairs); @mention picks the lead.
       const targets = mode === "independent" ? (mentioned ?? get().targets) : [mentioned?.[0] ?? lead];
       let cid = get().currentId;
@@ -270,7 +293,7 @@ export const useCouncil = create<CouncilState>((set, get) => {
           cid = conv.id;
           set((s) => ({ currentId: conv.id, conversations: [conv, ...s.conversations], messagesById: { ...s.messagesById, [conv.id]: [] } }));
         }
-        const res = await api.startTurn(cid, text, targets, mode);
+        const res = await api.startTurn(cid, text, targets, mode, web);
         if (!res.ok) {
           await readTurnEvents(res, () => {});
           return;

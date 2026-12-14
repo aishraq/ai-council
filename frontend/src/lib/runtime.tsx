@@ -34,6 +34,7 @@ function convertMessage(m: Message): ThreadMessageLike {
     durationMs: m.duration_ms,
     intermediate: m.intermediate,
     turnId: m.turn_id,
+    activity: m.activity ?? [],
   };
   return {
     id: m.id,

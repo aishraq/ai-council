@@ -20,6 +20,21 @@ if "FAIL" in prompt:
     out({"type": "result", "is_error": True, "result": "fake claude failure"})
     sys.exit(1)
 
+tools = sys.argv[sys.argv.index("--tools") + 1] if "--tools" in sys.argv else ""
+if "SEARCH" in prompt and "WebSearch" in tools:
+    # Narrate, search, then answer: only the last message is the reply.
+    out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                            "delta": {"type": "text_delta", "text": "Let me look that up."}}})
+    out({"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "Let me look that up."},
+        {"type": "tool_use", "name": "WebSearch", "input": {"query": "fake query"}}]}})
+    out({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "WebFetch", "input": {"url": "https://example.com/a", "prompt": "x"}}]}})
+    out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                            "delta": {"type": "text_delta", "text": "Found it [source](https://example.com/a)."}}})
+    out({"type": "result", "is_error": False, "result": "Found it [source](https://example.com/a)."})
+    sys.exit(0)
+
 chunks = ["Hello ", "from ", "fake ", "Claude."]
 if "SLOW" in prompt:
     chunks = [f"chunk{i} " for i in range(50)]

@@ -1,8 +1,9 @@
 """Streaming wrappers around the Claude Code and Codex CLIs.
 
-Both CLIs are run read-only: no tools, no MCP servers, no persisted sessions,
-from an empty scratch directory, with API keys stripped from the environment
-so the subscription login is used rather than metered API billing.
+Both CLIs run without file or shell access: no MCP servers, no persisted
+sessions, from an empty scratch directory, with API keys stripped from the
+environment so the subscription login is used rather than metered API billing.
+With web access on, the only tools they get are web search and page fetching.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import json
 import os
 import re
 import time
+import tomllib
 from contextlib import aclosing
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
@@ -65,12 +68,20 @@ class TextDelta:
 
 
 @dataclass
+class Activity:
+    """A web step the model took: kind is "search" (detail = query) or "fetch" (detail = URL)."""
+
+    kind: str
+    detail: str
+
+
+@dataclass
 class Final:
     text: str
     meta: Dict[str, Any] = field(default_factory=dict)
 
 
-StreamEvent = Union[TextDelta, Final]
+StreamEvent = Union[TextDelta, Activity, Final]
 
 
 async def _stream_process(
@@ -137,15 +148,24 @@ def _parse_json_line(line: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def claude_command(cfg: ProviderConfig, system: str) -> List[str]:
+CLAUDE_WEB_TOOLS = "WebSearch,WebFetch"
+
+
+def claude_command(cfg: ProviderConfig, system: str, web: bool = False) -> List[str]:
     cmd = [
         cfg.command,
         "-p",
         "--output-format", "stream-json",
         "--include-partial-messages",
         "--verbose",
-        # read-only: no built-in tools, no MCP servers, no user/project settings or hooks
-        "--tools", "",
+        # Only the web tools when web access is on, otherwise no tools at all. Never file or
+        # shell tools, no MCP servers, no user/project settings or hooks.
+        "--tools", CLAUDE_WEB_TOOLS if web else "",
+    ]
+    if web:
+        # Pre-approve the web tools; in -p mode anything needing approval would be refused.
+        cmd += ["--allowedTools", CLAUDE_WEB_TOOLS.replace(",", " ")]
+    cmd += [
         "--strict-mcp-config",
         "--setting-sources", "",
         "--no-session-persistence",
@@ -165,9 +185,14 @@ async def stream_claude(
     cfg: ProviderConfig,
     cwd: str,
     env: Optional[Dict[str, str]] = None,
+    web: bool = False,
 ) -> AsyncIterator[StreamEvent]:
-    """Stream text deltas from Claude Code, then a Final with the full reply."""
-    cmd = claude_command(cfg, system)
+    """Stream text deltas and web activity from Claude Code, then a Final with the reply.
+
+    The Final text is Claude's last message only, so narration before a tool call
+    ("let me look that up") does not end up in the answer.
+    """
+    cmd = claude_command(cfg, system, web)
     started = time.perf_counter()
     parts: List[str] = []
     meta: Dict[str, Any] = {"model": cfg.model}
@@ -189,6 +214,15 @@ async def stream_claude(
                     if text:
                         parts.append(text)
                         yield TextDelta(text)
+            elif kind == "assistant":
+                for block in (event.get("message") or {}).get("content") or []:
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    tool_input = block.get("input") or {}
+                    if block.get("name") == "WebSearch" and tool_input.get("query"):
+                        yield Activity("search", str(tool_input["query"]))
+                    elif block.get("name") == "WebFetch" and tool_input.get("url"):
+                        yield Activity("fetch", str(tool_input["url"]))
             elif kind == "result":
                 if event.get("is_error"):
                     detail = event.get("result") or event.get("subtype") or "unknown error"
@@ -202,9 +236,9 @@ async def stream_claude(
     yield Final(sanitize_provider_output(final), meta)
 
 
-def codex_command(cfg: ProviderConfig, cwd: str) -> List[str]:
-    cmd = [
-        cfg.command,
+def codex_command(cfg: ProviderConfig, cwd: str, web: bool = False) -> List[str]:
+    # --search is a top-level flag: it must come before the exec subcommand.
+    cmd = [cfg.command] + (["--search"] if web else []) + [
         "exec",
         "--json",
         # read-only: sandboxed, no persisted session, no MCP servers
@@ -221,6 +255,31 @@ def codex_command(cfg: ProviderConfig, cwd: str) -> List[str]:
         cmd += ["-c", f'model_reasoning_effort="{cfg.effort}"']
     cmd.append("-")  # prompt from stdin
     return cmd
+
+
+def codex_effective_model(cfg: ProviderConfig, codex_home: Optional[Path] = None) -> Optional[str]:
+    """The model and reasoning effort Codex will use, as a display string like "gpt-6-sol (medium)".
+
+    `codex exec --json` never reports the model, so this mirrors Codex's own resolution:
+    our explicit settings first, then the active profile in ~/.codex/config.toml, then its
+    top-level defaults. Read on every call so edits to the Codex config show up immediately.
+    """
+    model, effort = cfg.model, cfg.effort
+    if model is None or effort is None:
+        home = codex_home or Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+        try:
+            data = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            data = {}
+        profile = data.get("profiles", {}).get(data.get("profile", ""), {})
+        for layer in (profile, data):
+            if model is None and isinstance(layer.get("model"), str):
+                model = layer["model"]
+            if effort is None and isinstance(layer.get("model_reasoning_effort"), str):
+                effort = layer["model_reasoning_effort"]
+    if model and effort:
+        return f"{model} ({effort})"
+    return model
 
 
 def _codex_error_message(raw: object) -> str:
@@ -241,12 +300,16 @@ async def stream_codex(
     cfg: ProviderConfig,
     cwd: str,
     env: Optional[Dict[str, str]] = None,
+    web: bool = False,
 ) -> AsyncIterator[StreamEvent]:
-    """Codex exec reports whole messages, not token deltas; each one is yielded as it completes."""
-    cmd = codex_command(cfg, cwd)
+    """Codex exec reports whole messages, not token deltas; each one is yielded as it completes.
+
+    Messages in the "commentary" phase are narration between steps and are left out.
+    """
+    cmd = codex_command(cfg, cwd, web)
     started = time.perf_counter()
     parts: List[str] = []
-    meta: Dict[str, Any] = {"model": cfg.model}
+    meta: Dict[str, Any] = {"model": codex_effective_model(cfg)}
     full_prompt = f"{system}\n\n{prompt}"
 
     async with aclosing(_stream_process("codex", cmd, full_prompt, cwd, env or child_env())) as lines:
@@ -258,7 +321,13 @@ async def stream_codex(
             if kind == "item.completed":
                 item = event.get("item") or {}
                 # "error" items are config deprecation warnings and are not fatal
-                if item.get("type") == "agent_message":
+                if item.get("type") == "web_search":
+                    action = item.get("action") or {}
+                    if action.get("type") == "search" and (action.get("query") or item.get("query")):
+                        yield Activity("search", str(action.get("query") or item.get("query")))
+                    elif action.get("url"):
+                        yield Activity("fetch", str(action["url"]))
+                elif item.get("type") == "agent_message" and item.get("phase") != "commentary":
                     text = clean_text(item.get("text", ""))
                     if text:
                         chunk = f"\n\n{text}" if parts else text
@@ -278,9 +347,9 @@ SPEAKERS = ("claude", "gpt")
 
 
 def stream_speaker(speaker: str, prompt: str, *, system: str, claude: ProviderConfig,
-                   codex: ProviderConfig, cwd: str) -> AsyncIterator[StreamEvent]:
+                   codex: ProviderConfig, cwd: str, web: bool = False) -> AsyncIterator[StreamEvent]:
     if speaker == "claude":
-        return stream_claude(prompt, system=system, cfg=claude, cwd=cwd)
+        return stream_claude(prompt, system=system, cfg=claude, cwd=cwd, web=web)
     if speaker == "gpt":
-        return stream_codex(prompt, system=system, cfg=codex, cwd=cwd)
+        return stream_codex(prompt, system=system, cfg=codex, cwd=cwd, web=web)
     raise ValueError(f"Unknown speaker: {speaker}")

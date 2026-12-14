@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .config import Settings, load_settings
 from .modes import MODES
 from .orchestrator import ActiveTurn, NotRegenerable, Orchestrator, TurnConflict
-from .providers import SPEAKERS
+from .providers import SPEAKERS, codex_effective_model
 from .store import Store
 
 
@@ -35,6 +35,7 @@ class NewTurn(BaseModel):
     text: str = Field(min_length=1)
     targets: List[str] = Field(default_factory=lambda: ["claude", "gpt"])
     mode: str = "independent"
+    web: bool = False
 
 
 def _sse(payload: Dict[str, Any]) -> str:
@@ -90,7 +91,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     async def health() -> Dict[str, Any]:
         return {
             "claude": {"available": shutil.which(settings.claude.command) is not None, "model": settings.claude.model},
-            "gpt": {"available": shutil.which(settings.codex.command) is not None, "model": settings.codex.model},
+            "gpt": {"available": shutil.which(settings.codex.command) is not None,
+                    "model": codex_effective_model(settings.codex)},
             "modes": list(MODES),
         }
 
@@ -131,7 +133,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if body.mode not in MODES:
             raise HTTPException(422, f"mode must be one of {list(MODES)}")
         try:
-            turn = orchestrator().start_turn(cid, body.text, targets, body.mode)
+            turn = orchestrator().start_turn(cid, body.text, targets, body.mode, body.web)
         except TurnConflict:
             raise HTTPException(409, BUSY)
         return _sse_response(turn)

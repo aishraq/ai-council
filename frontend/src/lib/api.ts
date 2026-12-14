@@ -2,6 +2,7 @@ export type Speaker = "claude" | "gpt";
 export type Author = Speaker | "user";
 export type MessageStatus = "streaming" | "complete" | "stopped" | "error";
 export type Mode = "independent" | "brainstorm" | "debate" | "council";
+export type WebActivity = { kind: "search" | "fetch"; detail: string };
 
 export type Conversation = {
   id: string;
@@ -23,6 +24,7 @@ export type Message = {
   error: string | null;
   duration_ms: number | null;
   intermediate: boolean;
+  activity: WebActivity[];
   created_at: string;
 };
 
@@ -44,6 +46,7 @@ export type TurnEvent =
     }
   | { event: "message_started"; data: { message: Message } }
   | { event: "delta"; data: { message_id: string; text: string } }
+  | { event: "activity"; data: { message_id: string; kind: WebActivity["kind"]; detail: string; reset: boolean } }
   | {
       event: "message_done";
       data: {
@@ -88,11 +91,11 @@ export const api = {
   stopTurn: (turnId: string) =>
     fetch(`/api/turns/${turnId}/stop`, { method: "POST" }).then(json<{ stopped: boolean }>),
 
-  startTurn: (conversationId: string, text: string, targets: Speaker[], mode: Mode) =>
+  startTurn: (conversationId: string, text: string, targets: Speaker[], mode: Mode, web: boolean) =>
     fetch(`/api/conversations/${conversationId}/turns`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text, targets, mode }),
+      body: JSON.stringify({ text, targets, mode, web }),
     }),
   regenerateTurn: (conversationId: string) =>
     fetch(`/api/conversations/${conversationId}/regenerate`, { method: "POST" }),

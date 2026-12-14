@@ -174,3 +174,34 @@ def test_regenerate_one_reply_is_refused_outside_independent_mode(client):
     run_turn(client, cid, text="debate this", mode="debate", targets=["claude"])
     last = client.get(f"/api/conversations/{cid}").json()["messages"][-1]
     assert client.post(f"/api/messages/{last['id']}/regenerate").status_code == 400
+
+
+def test_web_turn_records_activity_and_regenerates_with_web(client):
+    cid = client.post("/api/conversations", json={}).json()["id"]
+    events = run_turn(client, cid, text="SEARCH the news", targets=["claude", "gpt"], web=True)
+    activity = [(d["kind"], d["detail"], d["reset"]) for e, d in events if e == "activity"]
+    assert ("search", "fake query", True) in activity      # narration before the search was cleared
+    assert ("search", "fake gpt query", False) in activity
+
+    messages = client.get(f"/api/conversations/{cid}").json()["messages"]
+    claude = next(m for m in messages if m["author"] == "claude")
+    assert claude["content"] == "Found it [source](https://example.com/a)."
+    assert claude["activity"] == [{"kind": "search", "detail": "fake query"},
+                                  {"kind": "fetch", "detail": "https://example.com/a"}]
+
+    with client.stream("POST", f"/api/conversations/{cid}/regenerate") as r:
+        events = read_sse(r)
+    assert any(e == "activity" for e, _ in events)  # the regenerated turn still had web access
+
+
+def test_turn_without_web_gets_no_tools(client):
+    cid = client.post("/api/conversations", json={}).json()["id"]
+    events = run_turn(client, cid, text="SEARCH the news", targets=["claude"])
+    assert not any(e == "activity" for e, _ in events)
+    assert client.get(f"/api/conversations/{cid}").json()["messages"][1]["content"] == "Hello from fake Claude."
+
+
+def test_system_prompt_mentions_web_only_when_enabled():
+    from council.prompts import system_prompt
+    assert "search the web" in system_prompt("claude", "independent", web=True)
+    assert "no tools" in system_prompt("claude", "independent", web=False)

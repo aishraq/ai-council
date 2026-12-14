@@ -6,12 +6,14 @@ import pytest
 from council.config import ProviderConfig
 from council.exceptions import ProviderError
 from council.providers import (
+    Activity,
     Final,
     TextDelta,
     child_env,
     claude_command,
     clean_text,
     codex_command,
+    codex_effective_model,
     stream_claude,
     stream_codex,
 )
@@ -116,3 +118,63 @@ def test_cancelling_a_stream_terminates_the_process_quickly(tmp_path):
         return time.perf_counter() - started
 
     assert asyncio.run(run()) < 3
+
+
+def test_codex_model_from_config_profile_and_overrides(isolated_codex_home):
+    cfg_file = isolated_codex_home / "config.toml"
+
+    assert codex_effective_model(ProviderConfig(command="codex")) is None
+
+    cfg_file.write_text('model = "gpt-6-sol"\nmodel_reasoning_effort = "medium"\n')
+    assert codex_effective_model(ProviderConfig(command="codex")) == "gpt-6-sol (medium)"
+
+    # an active profile wins over the top-level defaults, field by field
+    cfg_file.write_text(
+        'model = "gpt-6-sol"\nmodel_reasoning_effort = "medium"\nprofile = "deep"\n'
+        '[profiles.deep]\nmodel_reasoning_effort = "high"\n'
+    )
+    assert codex_effective_model(ProviderConfig(command="codex")) == "gpt-6-sol (high)"
+
+    # our own settings win over the Codex config
+    assert codex_effective_model(ProviderConfig(command="codex", model="gpt-6-luna")) == "gpt-6-luna (high)"
+    assert codex_effective_model(ProviderConfig(command="codex", model="m", effort="low")) == "m (low)"
+
+
+def test_codex_model_ignores_a_broken_config(isolated_codex_home):
+    (isolated_codex_home / "config.toml").write_text("model = [unclosed")
+    assert codex_effective_model(ProviderConfig(command="codex", model="gpt-x")) == "gpt-x"
+
+
+def test_stream_codex_reports_the_effective_model(tmp_path, isolated_codex_home):
+    (isolated_codex_home / "config.toml").write_text('model = "gpt-6-sol"\n')
+    events = asyncio.run(collect(stream_codex(
+        "hi", system="sys", cfg=ProviderConfig(command=FAKE_CODEX), cwd=str(tmp_path))))
+    assert events[-1].meta["model"] == "gpt-6-sol"
+
+
+def test_web_flags_add_only_web_tools():
+    cmd = claude_command(ProviderConfig(command="claude"), "sys", web=True)
+    assert cmd[cmd.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert cmd[cmd.index("--allowedTools") + 1] == "WebSearch WebFetch"
+    assert not any(t in " ".join(cmd) for t in ("Bash", "Read", "Edit", "Write"))
+    assert "--allowedTools" not in claude_command(ProviderConfig(command="claude"), "sys", web=False)
+
+    codex = codex_command(ProviderConfig(command="codex"), "/tmp/s", web=True)
+    assert codex[:3] == ["codex", "--search", "exec"]
+    assert "--search" not in codex_command(ProviderConfig(command="codex"), "/tmp/s", web=False)
+    assert codex[codex.index("--sandbox") + 1] == "read-only"
+
+
+def test_stream_claude_reports_web_activity_and_drops_narration(tmp_path):
+    events = asyncio.run(collect(stream_claude(
+        "SEARCH please", system="sys", cfg=ProviderConfig(command=FAKE_CLAUDE), cwd=str(tmp_path), web=True)))
+    assert [(e.kind, e.detail) for e in events if isinstance(e, Activity)] == [
+        ("search", "fake query"), ("fetch", "https://example.com/a")]
+    assert events[-1].text == "Found it [source](https://example.com/a)."
+
+
+def test_stream_codex_reports_web_activity_and_skips_commentary(tmp_path):
+    events = asyncio.run(collect(stream_codex(
+        "SEARCH please", system="sys", cfg=ProviderConfig(command=FAKE_CODEX), cwd=str(tmp_path), web=True)))
+    assert [(e.kind, e.detail) for e in events if isinstance(e, Activity)] == [("search", "fake gpt query")]
+    assert events[-1].text == "GPT found it."

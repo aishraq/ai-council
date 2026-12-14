@@ -33,18 +33,20 @@ class Call:
     prompt: PromptFn
     label: Optional[str] = None
     intermediate: bool = False
+    web: bool = False
 
 
 Step = List[Call]
 
 
 def _transcript_call(speaker: str, mode: str, label: Optional[str], instruction: Optional[str],
-                     side: Optional[str] = None) -> Call:
+                     side: Optional[str] = None, web: bool = False) -> Call:
     return Call(
         speaker=speaker,
-        system=system_prompt(speaker, mode, side),
+        system=system_prompt(speaker, mode, side, web),
         prompt=lambda context, turn: build_prompt(context + turn, speaker, instruction),
         label=label,
+        web=web,
     )
 
 
@@ -52,10 +54,14 @@ def _labelled(turn: Messages, label: str) -> Messages:
     return [m for m in turn if m.get("label") == label]
 
 
-def plan(mode: str, speakers: List[str]) -> List[Step]:
-    """speakers[0] leads: it opens a brainstorm, argues for in a debate, and chairs a council."""
+def plan(mode: str, speakers: List[str], web: bool = False) -> List[Step]:
+    """speakers[0] leads: it opens a brainstorm, argues for in a debate, and chairs a council.
+
+    With web on, every call may search; council reviews and the chair also get it, so they
+    can check claims made in the answers.
+    """
     if mode == "independent":
-        return [[_transcript_call(s, mode, None, None) for s in speakers]]
+        return [[_transcript_call(s, mode, None, None, web=web) for s in speakers]]
 
     lead = speakers[0]
     second = other_speaker(lead)
@@ -71,7 +77,7 @@ def plan(mode: str, speakers: List[str]) -> List[Step]:
                         f"Brainstorm round {r} of {BRAINSTORM_ROUNDS}. Build on what has been said so far "
                         f"and add your contribution as {NAMES[s]}."
                     )
-                steps.append([_transcript_call(s, mode, f"Round {r}", instruction)])
+                steps.append([_transcript_call(s, mode, f"Round {r}", instruction, web=web)])
         return steps
 
     if mode == "debate":
@@ -85,38 +91,41 @@ def plan(mode: str, speakers: List[str]) -> List[Step]:
         for phase, template in phases:
             for s in (lead, second):
                 instruction = template.format(me=NAMES[s], other=NAMES[other_speaker(s)], side=sides[s])
-                steps.append([_transcript_call(s, mode, f"{phase} · {sides[s]}", instruction, sides[s])])
+                steps.append([_transcript_call(s, mode, f"{phase} · {sides[s]}", instruction, sides[s], web)])
         return steps
 
     if mode == "council":
         answers = [
             Call(
                 speaker=s,
-                system=system_prompt(s, mode),
+                system=system_prompt(s, mode, web=web),
                 prompt=(lambda sp: lambda context, turn: build_prompt(
                     context, sp,
                     f"Answer the user's latest message as {NAMES[sp]}. Your answer will be reviewed anonymously."))(s),
                 label="Answer",
                 intermediate=True,
+                web=web,
             )
             for s in (lead, second)
         ]
         reviews = [
             Call(
                 speaker=s,
-                system=system_prompt(s, mode),
+                system=system_prompt(s, mode, web=web),
                 prompt=lambda context, turn: council_review_prompt(context, _labelled(turn, "Answer")),
                 label="Review",
                 intermediate=True,
+                web=web,
             )
             for s in (lead, second)
         ]
         chair = Call(
             speaker=lead,
-            system=system_prompt(lead, mode),
+            system=system_prompt(lead, mode, web=web),
             prompt=lambda context, turn: council_chair_prompt(
                 context, _labelled(turn, "Answer"), _labelled(turn, "Review"), lead),
             label="Synthesis",
+            web=web,
         )
         return [answers, reviews, [chair]]
 

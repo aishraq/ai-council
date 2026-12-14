@@ -8,7 +8,8 @@ import {
 import type { Mode, Speaker } from "@/lib/api";
 import { useCouncil } from "@/lib/council-store";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon, GavelIcon, LightbulbIcon, MessagesSquareIcon, UsersIcon } from "lucide-react";
+import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { ChevronDownIcon, GavelIcon, GlobeIcon, LightbulbIcon, MessagesSquareIcon, UsersIcon } from "lucide-react";
 import type { FC } from "react";
 import { ModelDot } from "./model-message";
 
@@ -89,6 +90,22 @@ const ModePicker: FC = () => {
   );
 };
 
+const WebToggle: FC = () => {
+  const web = useCouncil((s) => s.web);
+  const setWeb = useCouncil((s) => s.setWeb);
+  return (
+    <TooltipIconButton
+      tooltip={web ? "Web search on: models may search and read pages" : "Web search off: models answer from what they know"}
+      side="top"
+      aria-pressed={web}
+      onClick={() => setWeb(!web)}
+      className={cn("size-7 rounded-full", web ? "text-foreground bg-muted/80" : "text-muted-foreground")}
+    >
+      <GlobeIcon className={cn(!web && "opacity-50")} />
+    </TooltipIconButton>
+  );
+};
+
 /**
  * Composer controls: the mode, plus who answers (Chat) or who leads (the paired modes).
  * A leading @gpt / @claude / @both in the message overrides the selection once.
@@ -125,6 +142,7 @@ export const TargetPicker: FC = () => {
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
+      <WebToggle />
       <ModePicker />
       {picker}
     </div>
