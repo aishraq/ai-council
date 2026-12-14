@@ -1,273 +1,118 @@
-import unittest
-from unittest.mock import patch
+import asyncio
+import time
 
-from llm_advisors_cli.advisors import ConcurrencyLimiter, _call_provider_async
-from llm_advisors_cli.config import AdvisorsConfig, ProviderConfig
-from llm_advisors_cli.exceptions import ProviderError
-from llm_advisors_cli.providers import (
-    ask_agy,
-    ask_claude,
-    discover_agy_models,
-    discover_claude_models,
-    sanitize_provider_output,
+import pytest
+
+from council.config import ProviderConfig
+from council.exceptions import ProviderError
+from council.providers import (
+    Final,
+    TextDelta,
+    child_env,
+    claude_command,
+    clean_text,
+    codex_command,
+    stream_claude,
+    stream_codex,
 )
 
-
-class ProviderOutputTests(unittest.TestCase):
-    def test_sanitize_provider_output_removes_terminal_controls(self):
-        raw = "Thinking...\x1b[7D\x1b[K necessary\x07\nFinal answer"
-
-        cleaned = sanitize_provider_output(raw)
-
-        self.assertNotIn("\x1b", cleaned)
-        self.assertNotIn("\x07", cleaned)
-        self.assertIn("Final answer", cleaned)
+from .conftest import FAKE_CLAUDE, FAKE_CODEX
 
 
-class AgyCommandTests(unittest.IsolatedAsyncioTestCase):
-    async def test_agy_model_override_uses_print_mode_and_model(self):
-        cfg = AdvisorsConfig()
-        captured = {}
-
-        async def fake_run(provider, cmd, cwd=None, cancel_event=None):
-            captured["provider"] = provider
-            captured["cmd"] = cmd
-            return "ok"
-
-        with patch("llm_advisors_cli.providers._run_cmd_async", fake_run):
-            result = await ask_agy(
-                "Question?",
-                cfg,
-                model_override="Gemini 3.5 Flash (Low)",
-            )
-
-        self.assertEqual(result.answer, "ok")
-        self.assertEqual(result.provider, "agy/Gemini 3.5 Flash (Low)")
-        self.assertEqual(result.meta["model"], "Gemini 3.5 Flash (Low)")
-        self.assertEqual(captured["provider"], "agy")
-        self.assertEqual(
-            captured["cmd"],
-            [
-                "agy",
-                "--model",
-                "Gemini 3.5 Flash (Low)",
-                "-p",
-                "Question?",
-            ],
-        )
-
-    async def test_agy_preserves_extra_args_and_configured_model(self):
-        cfg = AdvisorsConfig()
-        cfg.providers["agy"] = ProviderConfig(
-            name="agy",
-            model="Gemini 3.1 Pro (Low)",
-            extra_args=["--print", "--print-timeout", "30s"],
-        )
-        captured = {}
-
-        async def fake_run(provider, cmd, cwd=None, cancel_event=None):
-            captured["cmd"] = cmd
-            return "ok"
-
-        with patch("llm_advisors_cli.providers._run_cmd_async", fake_run):
-            result = await ask_agy("Question?", cfg)
-
-        self.assertEqual(result.provider, "agy")
-        self.assertEqual(result.meta["model"], "Gemini 3.1 Pro (Low)")
-        self.assertNotIn("-p", captured["cmd"])
-        self.assertEqual(
-            captured["cmd"],
-            [
-                "agy",
-                "--model",
-                "Gemini 3.1 Pro (Low)",
-                "--print-timeout",
-                "30s",
-                "--print",
-                "Question?",
-            ],
-        )
-
-    async def test_agy_model_member_dispatches_with_override(self):
-        cfg = AdvisorsConfig()
-        captured = {}
-
-        async def fake_run(provider, cmd, cwd=None, cancel_event=None):
-            captured["cmd"] = cmd
-            return "ok"
-
-        with patch("llm_advisors_cli.providers._run_cmd_async", fake_run):
-            result = await _call_provider_async(
-                "agy/Gemini 3.5 Flash (High)",
-                "Question?",
-                cfg,
-                ConcurrencyLimiter(cfg),
-                stage="stage1",
-                turn_index=1,
-            )
-
-        self.assertEqual(result.provider, "agy/Gemini 3.5 Flash (High)")
-        self.assertEqual(result.meta["model"], "Gemini 3.5 Flash (High)")
-        self.assertEqual(
-            captured["cmd"],
-            [
-                "agy",
-                "--model",
-                "Gemini 3.5 Flash (High)",
-                "-p",
-                "Question?",
-            ],
-        )
+async def collect(stream):
+    return [event async for event in stream]
 
 
-class AgyDiscoveryTests(unittest.TestCase):
-    def test_discover_agy_models_parses_cli_output_and_dedupes_configured_model(self):
-        cfg = AdvisorsConfig()
-        cfg.providers["agy"] = ProviderConfig(
-            name="agy",
-            model="Gemini 3.5 Flash (Low)",
-        )
-        completed = type(
-            "Completed",
-            (),
-            {
-                "stdout": "\n".join(
-                    [
-                        "Gemini 3.5 Flash (Medium)",
-                        "Gemini 3.5 Flash (Low)",
-                        "Claude Sonnet 4.6 (Thinking)",
-                    ]
-                )
-            },
-        )()
-
-        with patch("llm_advisors_cli.providers.subprocess.run", return_value=completed):
-            models = discover_agy_models(cfg)
-
-        self.assertEqual(
-            models,
-            [
-                "Gemini 3.5 Flash (Low)",
-                "Gemini 3.5 Flash (Medium)",
-                "Claude Sonnet 4.6 (Thinking)",
-            ],
-        )
-
-    def test_discover_agy_models_falls_back_to_default(self):
-        cfg = AdvisorsConfig()
-
-        with patch("llm_advisors_cli.providers.subprocess.run", side_effect=OSError):
-            models = discover_agy_models(cfg)
-
-        self.assertEqual(models, ["Gemini 3.5 Flash (Medium)"])
+def test_child_env_strips_api_keys_and_nested_session_vars():
+    env = child_env({
+        "PATH": "/usr/bin",
+        "HOME": "/Users/x",
+        "ANTHROPIC_API_KEY": "secret",
+        "OPENAI_API_KEY": "secret",
+        "CLAUDECODE": "1",
+        "CLAUDE_CODE_SESSION_ID": "abc",
+    })
+    assert env == {"PATH": "/usr/bin", "HOME": "/Users/x"}
 
 
-class UnsupportedProviderTests(unittest.IsolatedAsyncioTestCase):
-    async def test_gemini_provider_is_not_configured(self):
-        cfg = AdvisorsConfig()
-
-        with self.assertRaises(ProviderError):
-            await _call_provider_async(
-                "gemini/gemini-2.5-flash",
-                "Question?",
-                cfg,
-                ConcurrencyLimiter(cfg),
-                stage="stage1",
-                turn_index=1,
-            )
+def test_clean_text_keeps_whitespace_but_drops_control_codes():
+    assert clean_text("\x1b[31mred\x1b[0m  \n") == "red  \n"
 
 
-class ClaudeCommandTests(unittest.IsolatedAsyncioTestCase):
-    async def test_claude_model_override_uses_print_mode_and_model(self):
-        cfg = AdvisorsConfig()
-        captured = {}
-
-        async def fake_run(provider, cmd, cwd=None, cancel_event=None):
-            captured["provider"] = provider
-            captured["cmd"] = cmd
-            return "ok"
-
-        with patch("llm_advisors_cli.providers._run_cmd_async", fake_run):
-            result = await ask_claude("Question?", cfg, model_override="sonnet")
-
-        self.assertEqual(result.answer, "ok")
-        self.assertEqual(result.provider, "claude/sonnet")
-        self.assertEqual(result.meta["model"], "sonnet")
-        self.assertEqual(captured["provider"], "claude")
-        self.assertEqual(
-            captured["cmd"],
-            ["claude", "-p", "--model", "sonnet", "Question?"],
-        )
-
-    async def test_claude_configured_model_is_used_for_bare_provider(self):
-        cfg = AdvisorsConfig()
-        cfg.providers["claude"] = ProviderConfig(
-            name="claude",
-            model="opus",
-            extra_args=["--print"],
-        )
-        captured = {}
-
-        async def fake_run(provider, cmd, cwd=None, cancel_event=None):
-            captured["cmd"] = cmd
-            return "ok"
-
-        with patch("llm_advisors_cli.providers._run_cmd_async", fake_run):
-            result = await ask_claude("Question?", cfg)
-
-        self.assertEqual(result.provider, "claude")
-        self.assertEqual(result.meta["model"], "opus")
-        self.assertNotIn("-p", captured["cmd"])
-        self.assertEqual(
-            captured["cmd"],
-            ["claude", "--print", "--model", "opus", "Question?"],
-        )
-
-    async def test_claude_model_member_dispatches_with_override(self):
-        cfg = AdvisorsConfig()
-        captured = {}
-
-        async def fake_run(provider, cmd, cwd=None, cancel_event=None):
-            captured["cmd"] = cmd
-            return "ok"
-
-        with patch("llm_advisors_cli.providers._run_cmd_async", fake_run):
-            result = await _call_provider_async(
-                "claude/opus",
-                "Question?",
-                cfg,
-                ConcurrencyLimiter(cfg),
-                stage="stage1",
-                turn_index=1,
-            )
-
-        self.assertEqual(result.provider, "claude/opus")
-        self.assertEqual(result.meta["model"], "opus")
-        self.assertEqual(
-            captured["cmd"],
-            ["claude", "-p", "--model", "opus", "Question?"],
-        )
+def test_claude_command_is_read_only():
+    cmd = claude_command(ProviderConfig(command="claude", model="opus"), "sys")
+    assert cmd[cmd.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in cmd
+    assert cmd[cmd.index("--setting-sources") + 1] == ""
+    assert "--no-session-persistence" in cmd
+    assert "--dangerously-skip-permissions" not in cmd
 
 
-class ClaudeDiscoveryTests(unittest.TestCase):
-    def test_discover_claude_models_dedupes_configured_alias(self):
-        cfg = AdvisorsConfig()
-        cfg.providers["claude"] = ProviderConfig(name="claude", model="sonnet")
-
-        self.assertEqual(discover_claude_models(cfg), ["sonnet", "opus", "haiku"])
-
-    def test_discover_claude_models_lists_custom_configured_model_first(self):
-        cfg = AdvisorsConfig()
-        cfg.providers["claude"] = ProviderConfig(
-            name="claude",
-            model="claude-sonnet-4-6",
-        )
-
-        self.assertEqual(
-            discover_claude_models(cfg),
-            ["claude-sonnet-4-6", "sonnet", "opus", "haiku"],
-        )
+def test_codex_command_is_read_only():
+    cmd = codex_command(ProviderConfig(command="codex"), "/tmp/sandbox")
+    assert cmd[cmd.index("--sandbox") + 1] == "read-only"
+    assert "--ephemeral" in cmd
+    assert "mcp_servers={}" in cmd
+    assert cmd[cmd.index("-C") + 1] == "/tmp/sandbox"
+    assert cmd[-1] == "-"
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_stream_claude_yields_deltas_then_final(tmp_path):
+    events = asyncio.run(collect(stream_claude(
+        "hi", system="sys", cfg=ProviderConfig(command=FAKE_CLAUDE), cwd=str(tmp_path))))
+    deltas = [e.text for e in events if isinstance(e, TextDelta)]
+    assert deltas == ["Hello ", "from ", "fake ", "Claude."]
+    assert isinstance(events[-1], Final)
+    assert events[-1].text == "Hello from fake Claude."
+    assert events[-1].meta["model"] == "claude-fake-1"
+
+
+def test_stream_claude_reports_result_error(tmp_path):
+    with pytest.raises(ProviderError, match="fake claude failure"):
+        asyncio.run(collect(stream_claude(
+            "FAIL", system="sys", cfg=ProviderConfig(command=FAKE_CLAUDE), cwd=str(tmp_path))))
+
+
+def test_stream_claude_reports_crash_with_stderr(tmp_path):
+    with pytest.raises(ProviderError, match="fake claude crashed"):
+        asyncio.run(collect(stream_claude(
+            "CRASH", system="sys", cfg=ProviderConfig(command=FAKE_CLAUDE), cwd=str(tmp_path))))
+
+
+def test_missing_command_is_a_provider_error(tmp_path):
+    with pytest.raises(ProviderError, match="Command not found"):
+        asyncio.run(collect(stream_claude(
+            "hi", system="sys", cfg=ProviderConfig(command="/nonexistent/claude"), cwd=str(tmp_path))))
+
+
+def test_stream_codex_ignores_warning_items(tmp_path):
+    events = asyncio.run(collect(stream_codex(
+        "hi", system="sys", cfg=ProviderConfig(command=FAKE_CODEX), cwd=str(tmp_path))))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["Hello from fake GPT."]
+    assert events[-1].text == "Hello from fake GPT."
+
+
+def test_stream_codex_extracts_nested_error_message(tmp_path):
+    with pytest.raises(ProviderError, match="model not supported"):
+        asyncio.run(collect(stream_codex(
+            "FAIL", system="sys", cfg=ProviderConfig(command=FAKE_CODEX), cwd=str(tmp_path))))
+
+
+def test_cancelling_a_stream_terminates_the_process_quickly(tmp_path):
+    async def run():
+        got = []
+
+        async def consume():
+            async for event in stream_codex("SLOW", system="sys", cfg=ProviderConfig(command=FAKE_CODEX),
+                                            cwd=str(tmp_path)):
+                got.append(event)
+
+        task = asyncio.create_task(consume())
+        await asyncio.sleep(0.5)
+        started = time.perf_counter()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return time.perf_counter() - started
+
+    assert asyncio.run(run()) < 3

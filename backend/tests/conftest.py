@@ -1,0 +1,26 @@
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from council.config import ProviderConfig, Settings
+from council.server import create_app
+
+FAKES = Path(__file__).parent / "fakes"
+FAKE_CLAUDE = str(FAKES / "fake_claude.py")
+FAKE_CODEX = str(FAKES / "fake_codex.py")
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(
+        data_dir=tmp_path / "data",
+        claude=ProviderConfig(command=FAKE_CLAUDE, model="sonnet"),
+        codex=ProviderConfig(command=FAKE_CODEX),
+    )
+
+
+@pytest.fixture
+def client(settings):
+    with TestClient(create_app(settings)) as c:
+        yield c
