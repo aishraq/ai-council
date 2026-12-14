@@ -15,6 +15,7 @@ FAKE_CODEX = str(FAKES / "fake_codex.py")
 def settings(tmp_path):
     return Settings(
         data_dir=tmp_path / "data",
+        static_dir=tmp_path / "dist",
         claude=ProviderConfig(command=FAKE_CLAUDE, model="sonnet"),
         codex=ProviderConfig(command=FAKE_CODEX),
     )

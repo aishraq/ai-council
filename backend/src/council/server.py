@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import Settings, load_settings
@@ -169,6 +170,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     async def stop_turn(tid: str) -> Dict[str, Any]:
         return {"stopped": orchestrator().stop_turn(tid)}
 
+    # Mounted last so the API routes above take precedence.
+    if (settings.static_dir / "index.html").exists():
+        app.mount("/", StaticFiles(directory=settings.static_dir, html=True), name="frontend")
+
     return app
 
 
@@ -176,7 +181,7 @@ def main() -> None:
     import uvicorn
 
     settings = load_settings()
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning")
 
 
 if __name__ == "__main__":

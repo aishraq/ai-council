@@ -113,3 +113,19 @@ def test_validation(client):
     assert client.post(url, json={"text": "hi", "targets": ["gemini"]}).status_code == 422
     assert client.post(url, json={"text": "hi", "mode": "chess"}).status_code == 422
     assert client.post(url, json={"text": ""}).status_code == 422
+
+
+def test_serves_built_frontend_when_present(settings):
+    from fastapi.testclient import TestClient
+
+    from council.server import create_app
+
+    settings.static_dir.mkdir()
+    (settings.static_dir / "index.html").write_text("<!doctype html><title>AI Council</title>")
+    with TestClient(create_app(settings)) as c:
+        assert "AI Council" in c.get("/").text
+        assert c.get("/api/conversations").json() == []
+
+
+def test_no_frontend_mount_without_a_build(client):
+    assert client.get("/").status_code == 404

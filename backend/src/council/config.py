@@ -28,6 +28,8 @@ class ProviderConfig:
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
+    # The built frontend; served at / when it exists (`npm run build` in frontend/).
+    static_dir: Path = field(default_factory=lambda: REPO_ROOT / "frontend" / "dist")
     host: str = "127.0.0.1"
     port: int = 8787
     claude: ProviderConfig = field(default_factory=lambda: ProviderConfig(command="claude", model="opus"))
