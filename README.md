@@ -22,6 +22,8 @@ The first run sets up the Python environment and installs the frontend packages.
 
 `./council check` runs a live health check of the two CLIs. See "When Claude Code or Codex updates" below.
 
+`./council e2e` runs the browser tests. They drive your installed Google Chrome through the main flows (chatting, modes, attachments, folders, continuing a chat, the health check, narrow windows) against a separate test server with fake CLIs, so they cost nothing and never touch your conversations.
+
 `./council dev` runs the backend alongside the Vite dev server, with live reload, on http://localhost:5173. Use it while changing the code. `./council test` runs the backend tests and type-checks the frontend. Add `--no-open` to any of these if you don't want a browser tab opened.
 
 ## Using it

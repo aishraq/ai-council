@@ -22,3 +22,8 @@ data/
 
 # Claude Code personal settings
 .claude/settings.local.json
+
+# Browser test output
+frontend/e2e/.tmp/
+frontend/test-results/
+frontend/playwright-report/

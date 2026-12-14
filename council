@@ -4,6 +4,7 @@
 #   ./council            build the frontend if needed, serve everything on http://127.0.0.1:8787
 #   ./council dev        backend plus the Vite dev server with live reload, on http://localhost:5173
 #   ./council test       run the backend tests and type-check the frontend
+#   ./council e2e        browser tests of the interface (fake CLIs, needs Google Chrome)
 #   ./council check      live health check of the claude and codex CLIs (run after they update)
 #
 # Add --no-open to skip opening the browser.
@@ -19,10 +20,10 @@ MODE="serve"
 OPEN=1
 for arg in "$@"; do
   case "$arg" in
-    dev | test | serve | check) MODE="$arg" ;;
+    dev | test | serve | check | e2e) MODE="$arg" ;;
     --no-open) OPEN=0 ;;
     -h | --help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -70,6 +71,11 @@ fi
 
 if [ "$MODE" = "check" ]; then
   exec "$PYTHON" -m council.check
+fi
+
+if [ "$MODE" = "e2e" ]; then
+  # Builds the interface, starts a throwaway server with fake CLIs on port 8799, drives Chrome.
+  cd "$FRONTEND" && npx vite build --logLevel error && exec npx playwright test
 fi
 
 if [ "$MODE" = "test" ]; then
