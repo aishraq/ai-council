@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 try:
     import tomllib
@@ -32,6 +33,9 @@ class Settings:
     static_dir: Path = field(default_factory=lambda: REPO_ROOT / "frontend" / "dist")
     host: str = "127.0.0.1"
     port: int = 8787
+    # Host names the server answers to. Anything else is refused, which blocks DNS-rebinding
+    # attacks (a website pointing its own domain at 127.0.0.1 to read or drive the app).
+    allowed_hosts: frozenset = frozenset({"127.0.0.1", "localhost", "::1"})
     claude: ProviderConfig = field(default_factory=lambda: ProviderConfig(command="claude", model="opus"))
     codex: ProviderConfig = field(default_factory=lambda: ProviderConfig(command="codex"))
 
@@ -55,8 +59,9 @@ def _apply_provider(target: ProviderConfig, raw: object) -> None:
         target.effort = raw["effort"] or None
 
 
-def load_settings(path: Path = CONFIG_PATH) -> Settings:
-    """Defaults, overridden by ~/.config/ai_council/config.toml if it exists."""
+def load_settings(path: Optional[Path] = None) -> Settings:
+    """Defaults, overridden by ~/.config/ai_council/config.toml (or $AI_COUNCIL_CONFIG) if it exists."""
+    path = path or Path(os.environ.get("AI_COUNCIL_CONFIG", CONFIG_PATH))
     settings = Settings()
     if tomllib is None or not path.exists():
         return settings

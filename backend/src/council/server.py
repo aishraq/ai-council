@@ -11,8 +11,10 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -65,6 +67,27 @@ class NewTurn(BaseModel):
     attachment_ids: List[str] = Field(default_factory=list)
 
 
+def _hostname(value: str) -> str:
+    """Host name from a Host header or Origin URL, without port or brackets."""
+    if "://" in value:
+        return (urlsplit(value).hostname or "").lower()
+    if value.startswith("["):
+        return value[1:].split("]", 1)[0].lower()
+    return value.rsplit(":", 1)[0].lower() if value.count(":") == 1 else value.lower()
+
+
+def _is_local_request(request: Request, allowed_hosts) -> bool:
+    if _hostname(request.headers.get("host", "")) not in allowed_hosts:
+        return False
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        return False
+    origin = request.headers.get("origin")
+    # "null" comes from sandboxed frames and local files; the app's own page never sends it.
+    if origin and (origin == "null" or _hostname(origin) not in allowed_hosts):
+        return False
+    return True
+
+
 def _sse(payload: Dict[str, Any]) -> str:
     return f"event: {payload['event']}\ndata: {json.dumps(payload['data'])}\n\n"
 
@@ -103,6 +126,18 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     app = FastAPI(title="AI Council", lifespan=lifespan)
     check_lock = asyncio.Lock()
+
+    @app.middleware("http")
+    async def same_origin_only(request: Request, call_next):
+        """Only this app's own page may use the API.
+
+        The server listens on localhost, but any website open in the browser can still send it
+        requests. Three checks close that: the Host must be a local name (stops DNS rebinding),
+        the browser must not label the request cross-site, and any Origin must be local.
+        """
+        if not _is_local_request(request, settings.allowed_hosts):
+            return JSONResponse({"detail": "Requests from other sites are not allowed"}, status_code=403)
+        return await call_next(request)
 
     def store() -> Store:
         return app.state.store

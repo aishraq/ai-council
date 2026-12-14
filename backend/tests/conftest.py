@@ -25,6 +25,7 @@ def settings(tmp_path):
     return Settings(
         data_dir=tmp_path / "data",
         static_dir=tmp_path / "dist",
+        allowed_hosts=frozenset({"127.0.0.1", "localhost", "::1", "testserver"}),
         claude=ProviderConfig(command=FAKE_CLAUDE, model="sonnet"),
         codex=ProviderConfig(command=FAKE_CODEX),
     )
