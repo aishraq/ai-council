@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .attachments import ACCEPT, MAX_UPLOAD_BYTES, UnsupportedAttachment, extract
+from .check import installed_versions, read_checked_versions
 from .config import Settings, load_settings
 from .modes import MODES
 from .orchestrator import ActiveTurn, NotRegenerable, Orchestrator, TurnConflict
@@ -94,7 +95,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/api/health")
     async def health() -> Dict[str, Any]:
+        installed = await installed_versions(settings)
+        checked = read_checked_versions(settings) or {}
+        changed = [cli for cli in ("claude", "codex") if installed.get(cli) and installed[cli] != checked.get(cli)]
         return {
+            "versions": {"installed": installed, "checked": checked, "changed": changed},
             "claude": {"available": shutil.which(settings.claude.command) is not None, "model": settings.claude.model},
             "gpt": {"available": shutil.which(settings.codex.command) is not None,
                     "model": codex_effective_model(settings.codex)},

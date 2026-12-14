@@ -20,6 +20,8 @@ The `codex` and `claude` commands must be on your PATH and already logged in to 
 
 The first run sets up the Python environment and installs the frontend packages. After that, the script rebuilds the frontend whenever its source has changed, starts the server on http://127.0.0.1:8787 and opens it in your browser. Press Ctrl-C to stop.
 
+`./council check` runs a live health check of the two CLIs. See "When Claude Code or Codex updates" below.
+
 `./council dev` runs the backend alongside the Vite dev server, with live reload, on http://localhost:5173. Use it while changing the code. `./council test` runs the backend tests and type-checks the frontend. Add `--no-open` to any of these if you don't want a browser tab opened.
 
 ## Using it
@@ -59,6 +61,18 @@ Each model searches independently, so they can end up reading different pages. S
 This is a tool for thinking, not a coding agent, so neither model can touch your machine. Claude gets no tools at all, or only its two web tools when web search is on. It never gets file or shell tools, and it runs without MCP servers or your personal settings and hooks. Codex runs in its read-only sandbox with MCP servers turned off, plus live search when web search is on. Both run from an empty temporary folder and keep no session files.
 
 Both CLIs are also started with every `ANTHROPIC_*`, `OPENAI_*` and `CODEX_API_KEY` environment variable removed. That matters if your shell exports an API key: when `claude -p` finds `ANTHROPIC_API_KEY`, it bills the API instead of your subscription. Removing the key forces both CLIs onto your subscription logins.
+
+## When Claude Code or Codex updates
+
+The app depends on the `claude` and `codex` programs and the exact format of what they print. Both change over time: Claude Code updates itself, and Codex changes whenever you update it. Three safeguards keep a change from quietly breaking things.
+
+The first is that a reply the app can't read is shown as an error, not a blank bubble. The message says the CLI's output format may have changed and points you to the check.
+
+The second is `./council check`. It sends each CLI a handful of tiny test messages through the same code the app uses, and confirms seven things: replies come back and can be read, the subscription login is used rather than an API key, the models have no tools with web search off and only web tools with it on, a model asked to create a file cannot, web search works, images get through, and GPT's model name is found. It takes about 40 seconds and uses a few messages' worth of your subscription. When something fails, the raw output of each failing call is saved under `data/diagnostics/`.
+
+The third is a notice in the app whenever an installed CLI's version differs from the one that last passed the check. A passing check records the versions and clears the notice.
+
+If the check fails, open this project in Claude Code and run `/council-doctor`. That skill reads the diagnostics, works out what changed and proposes a minimal fix for you to review. It never fixes a failure by loosening the lockdown or the billing protection. Those failures are reported to you instead.
 
 ## Configuration
 

@@ -37,6 +37,14 @@ export type Message = {
   created_at: string;
 };
 
+export type Health = {
+  versions: {
+    installed: { claude: string | null; codex: string | null };
+    checked: { claude?: string; codex?: string; checked_at?: string };
+    changed: ("claude" | "codex")[];
+  };
+};
+
 export type ConversationDetail = Conversation & {
   messages: Message[];
   running_turn_id: string | null;
@@ -85,6 +93,7 @@ async function json<T>(res: Response): Promise<T> {
 const headers = { "content-type": "application/json" };
 
 export const api = {
+  health: () => fetch("/api/health").then(json<Health>),
   listConversations: () => fetch("/api/conversations").then(json<Conversation[]>),
   getConversation: (id: string) => fetch(`/api/conversations/${id}`).then(json<ConversationDetail>),
   createConversation: () =>

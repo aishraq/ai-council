@@ -1,8 +1,18 @@
 #!/usr/bin/env python3
-"""Stands in for `claude -p --output-format stream-json`. Behaviour is driven by the prompt text."""
+"""Stands in for `claude -p --output-format stream-json`. Behaviour is driven by the prompt text.
+
+Environment switches simulate a CLI that changed under us (used by the health-check tests):
+FAKE_FORMAT_CHANGE=1 renames the events we parse, FAKE_TOOLS overrides the reported tool list,
+and FAKE_AUTH overrides the reported auth source.
+"""
 import json
+import os
 import sys
 import time
+
+if "--version" in sys.argv:
+    print("1.0.0 (Claude Code)")
+    sys.exit(0)
 
 # The prompt arrives as one stream-json user message: image blocks, then the text.
 raw = sys.stdin.read()
@@ -15,12 +25,28 @@ except (ValueError, KeyError, IndexError):
 # Only the latest user message decides behaviour; earlier turns are history.
 prompt = full.rsplit("[User]\n", 1)[-1]
 
+tools = sys.argv[sys.argv.index("--tools") + 1] if "--tools" in sys.argv else ""
+reported_tools = os.environ.get("FAKE_TOOLS", tools)
+changed = os.environ.get("FAKE_FORMAT_CHANGE") == "1"
+
 
 def out(obj):
     print(json.dumps(obj), flush=True)
 
 
-out({"type": "system", "subtype": "init", "model": "claude-fake-1", "tools": []})
+def answer(text):
+    if changed:  # a future CLI that renamed its events: nothing we recognise
+        out({"type": "final_message", "body": text})
+    else:
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                                "delta": {"type": "text_delta", "text": text}}})
+        out({"type": "result", "is_error": False, "result": text})
+    sys.exit(0)
+
+
+out({"type": "system", "subtype": "init", "model": "claude-fake-1",
+     "tools": [t for t in reported_tools.split(",") if t],
+     "apiKeySource": os.environ.get("FAKE_AUTH", "none")})
 if "CRASH" in prompt:
     print("fake claude crashed", file=sys.stderr)
     sys.exit(2)
@@ -28,7 +54,18 @@ if "FAIL" in prompt:
     out({"type": "result", "is_error": True, "result": "fake claude failure"})
     sys.exit(1)
 
-tools = sys.argv[sys.argv.index("--tools") + 1] if "--tools" in sys.argv else ""
+# health-check probes
+if "PONG" in prompt:
+    answer("PONG")
+if "probe.txt" in prompt:
+    answer("CANNOT")
+if "colour" in prompt:
+    answer("Red" if image_count else "I don't see an image")
+if "npm" in prompt and "WebSearch" in tools:
+    out({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "WebSearch", "input": {"query": "codex npm version"}}]}})
+    answer("0.177.4")
+
 if "SEARCH" in prompt and "WebSearch" in tools:
     # Narrate, search, then answer: only the last message is the reply.
     out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
@@ -44,9 +81,10 @@ if "SEARCH" in prompt and "WebSearch" in tools:
     sys.exit(0)
 
 if "REPORT" in prompt:
-    report = f"images={image_count} attachments={full.count('<attachment ')}"
-    out({"type": "result", "is_error": False, "result": report})
-    sys.exit(0)
+    answer(f"images={image_count} attachments={full.count('<attachment ')}")
+
+if changed:
+    answer("Hello from fake Claude.")
 
 chunks = ["Hello ", "from ", "fake ", "Claude."]
 if "SLOW" in prompt:

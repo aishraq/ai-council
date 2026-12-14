@@ -91,10 +91,13 @@ async def _stream_process(
     stdin_text: str,
     cwd: str,
     env: Dict[str, str],
+    raw: Optional[List[str]] = None,
 ) -> AsyncIterator[str]:
     """Run a CLI, feed it the prompt on stdin and yield stdout lines as they arrive.
 
     If the consumer is cancelled, the process is terminated (then killed).
+    If `raw` is given, every stdout line is also appended to it (used by the health check
+    to save evidence when something fails).
     """
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -116,8 +119,11 @@ async def _stream_process(
         await proc.stdin.drain()
         proc.stdin.close()
 
-        async for raw in proc.stdout:
-            yield raw.decode(errors="replace")
+        async for line_bytes in proc.stdout:
+            line = line_bytes.decode(errors="replace")
+            if raw is not None:
+                raw.append(line)
+            yield line
 
         returncode = await proc.wait()
         if returncode != 0:
@@ -136,6 +142,20 @@ async def _stream_process(
                 await proc.wait()
         if not stderr_task.done():
             stderr_task.cancel()
+
+
+def unreadable(provider: str) -> ProviderError:
+    """The CLI exited normally but nothing in its output looked like an answer.
+
+    This is how a change to the CLI's output format shows up, so say so rather than
+    returning an empty reply.
+    """
+    name = "Claude Code" if provider == "claude" else "Codex"
+    return ProviderError(
+        provider,
+        f"{name} finished, but the app couldn't find a reply in its output. Its output format may have "
+        f"changed in a recent update. Run ./council check to diagnose.",
+    )
 
 
 def _parse_json_line(line: str) -> Optional[Dict[str, Any]]:
@@ -203,6 +223,7 @@ async def stream_claude(
     env: Optional[Dict[str, str]] = None,
     web: bool = False,
     images: Optional[List[Image]] = None,
+    raw: Optional[List[str]] = None,
 ) -> AsyncIterator[StreamEvent]:
     """Stream text deltas and web activity from Claude Code, then a Final with the reply.
 
@@ -216,7 +237,7 @@ async def stream_claude(
     result_text: Optional[str] = None
 
     stdin = claude_input(prompt, images)
-    async with aclosing(_stream_process("claude", cmd, stdin, cwd, env or child_env())) as lines:
+    async with aclosing(_stream_process("claude", cmd, stdin, cwd, env or child_env(), raw)) as lines:
         async for line in lines:
             event = _parse_json_line(line)
             if event is None:
@@ -224,6 +245,9 @@ async def stream_claude(
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "init":
                 meta["model"] = event.get("model") or meta["model"]
+                # What Claude Code says about itself; the health check verifies both.
+                meta["auth"] = event.get("apiKeySource")
+                meta["tools"] = event.get("tools")
             elif kind == "stream_event":
                 inner = event.get("event") or {}
                 delta = inner.get("delta") or {}
@@ -250,8 +274,10 @@ async def stream_claude(
                 meta["usage"] = event.get("usage")
 
     meta["duration_seconds"] = time.perf_counter() - started
-    final = result_text if result_text is not None else "".join(parts)
-    yield Final(sanitize_provider_output(final), meta)
+    final = sanitize_provider_output(result_text if result_text is not None else "".join(parts))
+    if not final:
+        raise unreadable("claude")
+    yield Final(final, meta)
 
 
 def codex_command(cfg: ProviderConfig, cwd: str, web: bool = False,
@@ -324,6 +350,7 @@ async def stream_codex(
     env: Optional[Dict[str, str]] = None,
     web: bool = False,
     images: Optional[List[Image]] = None,
+    raw: Optional[List[str]] = None,
 ) -> AsyncIterator[StreamEvent]:
     """Codex exec reports whole messages, not token deltas; each one is yielded as it completes.
 
@@ -335,7 +362,7 @@ async def stream_codex(
     meta: Dict[str, Any] = {"model": codex_effective_model(cfg)}
     full_prompt = f"{system}\n\n{prompt}"
 
-    async with aclosing(_stream_process("codex", cmd, full_prompt, cwd, env or child_env())) as lines:
+    async with aclosing(_stream_process("codex", cmd, full_prompt, cwd, env or child_env(), raw)) as lines:
         async for line in lines:
             event = _parse_json_line(line)
             if event is None:
@@ -363,7 +390,28 @@ async def stream_codex(
                 raise ProviderError("codex", _codex_error_message(error.get("message")))
 
     meta["duration_seconds"] = time.perf_counter() - started
-    yield Final(sanitize_provider_output("".join(parts)), meta)
+    final = sanitize_provider_output("".join(parts))
+    if not final:
+        raise unreadable("codex")
+    yield Final(final, meta)
+
+
+async def cli_version(command: str) -> Optional[str]:
+    """`<command> --version`, or None if it can't be run."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            command, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            env=child_env())
+    except OSError:
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    text = sanitize_provider_output(out.decode(errors="replace"))
+    return text.splitlines()[0] if text else None
 
 
 SPEAKERS = ("claude", "gpt")

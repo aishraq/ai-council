@@ -4,6 +4,7 @@
 #   ./council            build the frontend if needed, serve everything on http://127.0.0.1:8787
 #   ./council dev        backend plus the Vite dev server with live reload, on http://localhost:5173
 #   ./council test       run the backend tests and type-check the frontend
+#   ./council check      live health check of the claude and codex CLIs (run after they update)
 #
 # Add --no-open to skip opening the browser.
 
@@ -18,10 +19,10 @@ MODE="serve"
 OPEN=1
 for arg in "$@"; do
   case "$arg" in
-    dev | test | serve) MODE="$arg" ;;
+    dev | test | serve | check) MODE="$arg" ;;
     --no-open) OPEN=0 ;;
     -h | --help)
-      sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -65,6 +66,10 @@ PYTHON="$BACKEND/.venv/bin/python"
 if [ ! -d "$FRONTEND/node_modules" ]; then
   say "Installing frontend packages (first run)..."
   (cd "$FRONTEND" && npm ci --silent)
+fi
+
+if [ "$MODE" = "check" ]; then
+  exec "$PYTHON" -m council.check
 fi
 
 if [ "$MODE" = "test" ]; then
