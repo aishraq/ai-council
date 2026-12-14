@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS messages (
     status TEXT NOT NULL,
     error TEXT,
     duration_ms INTEGER,
+    intermediate INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -59,6 +60,12 @@ def new_id() -> str:
     return uuid.uuid4().hex
 
 
+def _bool_fields(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if row is not None and "intermediate" in row:
+        row["intermediate"] = bool(row["intermediate"])
+    return row
+
+
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -68,6 +75,13 @@ class Store:
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first schema, for databases created earlier."""
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(messages)")}
+        if "intermediate" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN intermediate INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self._db.close()
@@ -122,6 +136,18 @@ class Store:
     def finish_turn(self, tid: str, status: str) -> None:
         self._exec("UPDATE turns SET status = ? WHERE id = ?", (status, tid))
 
+    def get_turn(self, tid: str) -> Optional[Dict[str, Any]]:
+        row = self._one("SELECT * FROM turns WHERE id = ?", (tid,))
+        if row:
+            row["targets"] = json.loads(row["targets"])
+        return row
+
+    def last_turn(self, cid: str) -> Optional[Dict[str, Any]]:
+        row = self._one(
+            "SELECT turn_id FROM messages WHERE conversation_id = ? ORDER BY seq DESC LIMIT 1", (cid,)
+        )
+        return self.get_turn(row["turn_id"]) if row else None
+
     # messages
 
     def add_message(
@@ -135,18 +161,19 @@ class Store:
         status: str = "complete",
         label: Optional[str] = None,
         model: Optional[str] = None,
+        intermediate: bool = False,
     ) -> Dict[str, Any]:
         mid = new_id()
         self._exec(
-            "INSERT INTO messages (id, conversation_id, turn_id, role, author, model, label, content, status, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (mid, cid, turn_id, role, author, model, label, content, status, _now()),
+            "INSERT INTO messages (id, conversation_id, turn_id, role, author, model, label, content, status,"
+            " intermediate, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, cid, turn_id, role, author, model, label, content, status, int(intermediate), _now()),
         )
         self.touch_conversation(cid)
         return self.get_message(mid)  # type: ignore[return-value]
 
     def get_message(self, mid: str) -> Optional[Dict[str, Any]]:
-        return self._one("SELECT * FROM messages WHERE id = ?", (mid,))
+        return _bool_fields(self._one("SELECT * FROM messages WHERE id = ?", (mid,)))
 
     def update_message(self, mid: str, **fields: Any) -> None:
         allowed = {"content", "status", "error", "model", "duration_ms", "label"}
@@ -157,7 +184,15 @@ class Store:
         self._exec(sql, tuple(fields[c] for c in cols) + (mid,))
 
     def list_messages(self, cid: str) -> List[Dict[str, Any]]:
-        return self._all("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq", (cid,))
+        rows = self._all("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq", (cid,))
+        return [_bool_fields(r) for r in rows]  # type: ignore[misc]
+
+    def delete_turn_replies(self, turn_id: str) -> List[str]:
+        """Remove a turn's assistant messages (for regenerating it); returns the deleted ids."""
+        ids = [r["id"] for r in self._all(
+            "SELECT id FROM messages WHERE turn_id = ? AND role = 'assistant'", (turn_id,))]
+        self._exec("DELETE FROM messages WHERE turn_id = ? AND role = 'assistant'", (turn_id,))
+        return ids
 
     def recover_interrupted(self) -> int:
         """Anything still marked running after a restart was cut off; mark it stopped."""

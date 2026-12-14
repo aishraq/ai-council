@@ -1,9 +1,9 @@
-"""Runs a turn: one user message, one or more model replies streamed concurrently.
+"""Runs turns: one user message, then the replies the chosen mode calls for.
 
 A turn runs as a background task that outlives any single HTTP connection.
 Events are buffered so a client that reconnects can replay the turn so far.
 Stopping a turn cancels the task, which terminates the CLI processes and keeps
-whatever text had arrived.
+whatever text had arrived; steps that had not started are simply never run.
 """
 
 from __future__ import annotations
@@ -16,15 +16,17 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 from .config import Settings
 from .exceptions import ProviderError
-from .prompts import build_prompt, system_prompt
+from .modes import Call, Step, plan, speakers_for
 from .providers import Final, TextDelta, stream_speaker
-from .store import DEFAULT_TITLE, Store
-
-MODES = ("independent",)
+from .store import DEFAULT_TITLE, Store, new_id
 
 
 class TurnConflict(Exception):
     """A turn is already running in this conversation."""
+
+
+class NotRegenerable(Exception):
+    """The requested message or turn cannot be regenerated."""
 
 
 @dataclass
@@ -86,6 +88,16 @@ class Orchestrator:
         tid = self._running_by_conversation.get(conversation_id)
         return self.turns.get(tid) if tid else None
 
+    def _begin(self, turn_id: str, conversation_id: str) -> ActiveTurn:
+        if self.running_turn_for(conversation_id):
+            raise TurnConflict(conversation_id)
+        turn = ActiveTurn(id=turn_id, conversation_id=conversation_id)
+        self.turns[turn.id] = turn
+        self._running_by_conversation[conversation_id] = turn.id
+        return turn
+
+    # starting turns
+
     def start_turn(self, conversation_id: str, text: str, targets: List[str], mode: str) -> ActiveTurn:
         if self.running_turn_for(conversation_id):
             raise TurnConflict(conversation_id)
@@ -94,24 +106,60 @@ class Orchestrator:
         if conversation and conversation["title"] == DEFAULT_TITLE:
             self.store.rename_conversation(conversation_id, _title_from(text))
 
-        turn_row = self.store.create_turn(conversation_id, mode, targets)
-        turn = ActiveTurn(id=turn_row["id"], conversation_id=conversation_id)
-
+        speakers = speakers_for(mode, targets)
+        turn_row = self.store.create_turn(conversation_id, mode, speakers)
+        turn = self._begin(turn_row["id"], conversation_id)
         user_msg = self.store.add_message(conversation_id, turn.id, role="user", author="user", content=text)
-        # Snapshot history now, so concurrent replies in this turn cannot see each other.
-        history = self.store.list_messages(conversation_id)
-        placeholders = [
-            self.store.add_message(conversation_id, turn.id, role="assistant", author=speaker, status="streaming")
-            for speaker in targets
-        ]
+        context = self.store.list_messages(conversation_id)
 
         turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=mode,
-                  user_message=user_msg, messages=placeholders)
-
-        self.turns[turn.id] = turn
-        self._running_by_conversation[conversation_id] = turn.id
-        turn.task = asyncio.create_task(self._run(turn, history, placeholders, mode))
+                  user_message=user_msg, messages=[])
+        turn.task = asyncio.create_task(self._run(turn, context, plan(mode, speakers)))
         return turn
+
+    def regenerate_turn(self, conversation_id: str) -> ActiveTurn:
+        """Re-run the latest turn from scratch with the same mode and speakers."""
+        last = self.store.last_turn(conversation_id)
+        if not last:
+            raise NotRegenerable("This conversation has no turns yet")
+        turn = self._begin(last["id"], conversation_id)
+        self.store.delete_turn_replies(last["id"])
+        self.store.finish_turn(last["id"], "running")
+        context = self.store.list_messages(conversation_id)
+        user_msg = context[-1]
+
+        turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=last["mode"],
+                  user_message=user_msg, messages=[])
+        turn.task = asyncio.create_task(self._run(turn, context, plan(last["mode"], last["targets"])))
+        return turn
+
+    def regenerate_message(self, message_id: str) -> ActiveTurn:
+        """Re-run one model's reply in the latest turn, in place. Independent mode only."""
+        msg = self.store.get_message(message_id)
+        if not msg or msg["role"] != "assistant":
+            raise NotRegenerable("Only model replies can be regenerated")
+        cid = msg["conversation_id"]
+        last = self.store.last_turn(cid)
+        if not last or last["id"] != msg["turn_id"]:
+            raise NotRegenerable("Only replies in the latest turn can be regenerated")
+        if last["mode"] != "independent":
+            raise NotRegenerable("In this mode, regenerate the whole turn instead")
+
+        # A fresh in-memory id: this is a run, not a new turn in the database.
+        turn = self._begin(new_id(), cid)
+        all_msgs = self.store.list_messages(cid)
+        user_index = max(i for i, m in enumerate(all_msgs) if m["turn_id"] == last["id"] and m["role"] == "user")
+        context = all_msgs[: user_index + 1]
+
+        self.store.update_message(message_id, content="", status="streaming", error=None, duration_ms=None)
+        reset = self.store.get_message(message_id)
+        turn.emit("turn_started", turn_id=turn.id, conversation_id=cid, mode="independent",
+                  user_message=context[-1], messages=[reset])
+        step = plan("independent", [msg["author"]])
+        turn.task = asyncio.create_task(self._run(turn, context, step, reuse={msg["author"]: message_id}))
+        return turn
+
+    # stopping
 
     def stop_turn(self, turn_id: str) -> bool:
         turn = self.turns.get(turn_id)
@@ -126,43 +174,65 @@ class Orchestrator:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _run(self, turn: ActiveTurn, history: List[Dict[str, Any]],
-                   placeholders: List[Dict[str, Any]], mode: str) -> None:
-        tasks = [asyncio.create_task(self._run_speaker(turn, msg, history, mode)) for msg in placeholders]
+    # running
+
+    async def _run(self, turn: ActiveTurn, context: List[Dict[str, Any]], steps: List[Step],
+                   reuse: Optional[Dict[str, str]] = None) -> None:
+        # The user's message is last in the context, and its turn_id is this turn's row in the database.
+        db_turn_id = context[-1]["turn_id"]
+        turn_msgs: List[Dict[str, Any]] = []
         status = "complete"
+        tasks: List[asyncio.Task] = []
         try:
-            await asyncio.gather(*tasks)
+            for step in steps:
+                placeholders = []
+                for call in step:
+                    if reuse and call.speaker in reuse:
+                        msg = self.store.get_message(reuse[call.speaker])
+                    else:
+                        msg = self.store.add_message(
+                            turn.conversation_id, db_turn_id,
+                            role="assistant", author=call.speaker, status="streaming",
+                            label=call.label, intermediate=call.intermediate,
+                        )
+                        turn.emit("message_started", message=msg)
+                    placeholders.append(msg)
+                tasks = [
+                    asyncio.create_task(self._run_call(turn, call, msg, context, list(turn_msgs)))
+                    for call, msg in zip(step, placeholders)
+                ]
+                await asyncio.gather(*tasks)
+                turn_msgs.extend(self.store.get_message(m["id"]) for m in placeholders)
         except asyncio.CancelledError:
             status = "stopped"
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
-            self.store.finish_turn(turn.id, status)
+            self.store.finish_turn(db_turn_id, status)
             self._running_by_conversation.pop(turn.conversation_id, None)
             turn.emit("turn_done", turn_id=turn.id, status=status)
             turn.close()
             # Keep a finished turn around briefly so late reconnects can replay it.
             asyncio.get_running_loop().call_later(60, self.turns.pop, turn.id, None)
 
-    async def _run_speaker(self, turn: ActiveTurn, msg: Dict[str, Any],
-                           history: List[Dict[str, Any]], mode: str) -> None:
-        speaker = msg["author"]
+    async def _run_call(self, turn: ActiveTurn, call: Call, msg: Dict[str, Any],
+                        context: List[Dict[str, Any]], turn_msgs: List[Dict[str, Any]]) -> None:
         started = time.perf_counter()
         text = ""
         model: Optional[str] = None
         status = "streaming"
         error: Optional[str] = None
 
-        stream = stream_speaker(
-            speaker,
-            build_prompt(history, speaker),
-            system=system_prompt(speaker, mode),
-            claude=self.settings.claude,
-            codex=self.settings.codex,
-            cwd=self.sandbox_dir,
-        )
         try:
+            stream = stream_speaker(
+                call.speaker,
+                call.prompt(context, turn_msgs),
+                system=call.system,
+                claude=self.settings.claude,
+                codex=self.settings.codex,
+                cwd=self.sandbox_dir,
+            )
             async with aclosing(stream) as events:
                 async for event in events:
                     if isinstance(event, TextDelta):
@@ -177,7 +247,7 @@ class Orchestrator:
             raise
         except ProviderError as exc:
             status, error = "error", str(exc)
-        except Exception as exc:  # keep the other speaker running whatever happens here
+        except Exception as exc:  # keep the other speakers running whatever happens here
             status, error = "error", f"{type(exc).__name__}: {exc}"
         finally:
             duration_ms = int((time.perf_counter() - started) * 1000)

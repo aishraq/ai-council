@@ -1,51 +1,132 @@
-import type { Speaker } from "@/lib/api";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import type { Mode, Speaker } from "@/lib/api";
 import { useCouncil } from "@/lib/council-store";
 import { cn } from "@/lib/utils";
+import { ChevronDownIcon, GavelIcon, LightbulbIcon, MessagesSquareIcon, UsersIcon } from "lucide-react";
 import type { FC } from "react";
 import { ModelDot } from "./model-message";
 
-const OPTIONS: { label: string; targets: Speaker[] }[] = [
-  { label: "Both", targets: ["claude", "gpt"] },
-  { label: "Claude", targets: ["claude"] },
-  { label: "GPT", targets: ["gpt"] },
+const MODES: { value: Mode; label: string; hint: string; Icon: FC<{ className?: string }> }[] = [
+  { value: "independent", label: "Chat", hint: "Each model answers on its own", Icon: MessagesSquareIcon },
+  { value: "brainstorm", label: "Brainstorm", hint: "Two rounds, building on each other", Icon: LightbulbIcon },
+  { value: "debate", label: "Debate", hint: "Opening, rebuttal, closing; one for, one against", Icon: GavelIcon },
+  { value: "council", label: "Council", hint: "Both answer, review each other anonymously, chair synthesises", Icon: UsersIcon },
 ];
+
+/** What "leading" means in each paired mode. */
+const LEAD_ROLE: Record<Exclude<Mode, "independent">, string> = {
+  brainstorm: "Opens",
+  debate: "Argues for",
+  council: "Chair",
+};
 
 const same = (a: Speaker[], b: Speaker[]) => a.length === b.length && a.every((x) => b.includes(x));
 
-/** Chooses who answers. A leading @gpt / @claude / @both in the message overrides it once. */
-export const TargetPicker: FC = () => {
-  const targets = useCouncil((s) => s.targets);
-  const setTargets = useCouncil((s) => s.setTargets);
+type Option = { label: string; active: boolean; dots: Speaker[]; onSelect: () => void };
+
+const Segmented: FC<{ ariaLabel: string; prefix?: string; options: Option[] }> = ({ ariaLabel, prefix, options }) => (
+  <div role="radiogroup" aria-label={ariaLabel} className="bg-muted/60 flex items-center gap-0.5 rounded-full p-0.5 text-xs">
+    {prefix && <span className="text-muted-foreground ps-2 pe-1">{prefix}</span>}
+    {options.map((opt) => (
+      <button
+        key={opt.label}
+        type="button"
+        role="radio"
+        aria-checked={opt.active}
+        onClick={opt.onSelect}
+        className={cn(
+          "flex h-6 items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors",
+          opt.active ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+        )}
+      >
+        {opt.dots.map((t) => (
+          <ModelDot key={t} author={t} className="size-1.5" />
+        ))}
+        {opt.label}
+      </button>
+    ))}
+  </div>
+);
+
+const ModePicker: FC = () => {
+  const mode = useCouncil((s) => s.mode);
+  const setMode = useCouncil((s) => s.setMode);
+  const current = MODES.find((m) => m.value === mode) ?? MODES[0];
 
   return (
-    <div
-      role="radiogroup"
-      aria-label="Who should answer"
-      className="bg-muted/60 flex items-center gap-0.5 rounded-full p-0.5 text-xs"
-    >
-      {OPTIONS.map((opt) => {
-        const active = same(opt.targets, targets);
-        return (
-          <button
-            key={opt.label}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={() => setTargets(opt.targets)}
-            className={cn(
-              "flex h-6 items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors",
-              active
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {opt.targets.map((t) => (
-              <ModelDot key={t} author={t} className="size-1.5" />
-            ))}
-            {opt.label}
-          </button>
-        );
-      })}
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Mode: ${current.label}`}
+          className="text-muted-foreground hover:text-foreground hover:bg-muted/60 flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium"
+        >
+          <current.Icon className="size-3.5" />
+          {current.label}
+          <ChevronDownIcon className="size-3" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top" className="w-72">
+        <DropdownMenuRadioGroup value={mode} onValueChange={(v) => setMode(v as Mode)}>
+          {MODES.map((m) => (
+            <DropdownMenuRadioItem key={m.value} value={m.value} className="items-start py-2">
+              <m.Icon className="mt-0.5 size-4" />
+              <div className="flex flex-col">
+                <span className="font-medium">{m.label}</span>
+                <span className="text-muted-foreground text-xs">{m.hint}</span>
+              </div>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+};
+
+/**
+ * Composer controls: the mode, plus who answers (Chat) or who leads (the paired modes).
+ * A leading @gpt / @claude / @both in the message overrides the selection once.
+ */
+export const TargetPicker: FC = () => {
+  const mode = useCouncil((s) => s.mode);
+  const targets = useCouncil((s) => s.targets);
+  const lead = useCouncil((s) => s.lead);
+  const setTargets = useCouncil((s) => s.setTargets);
+  const setLead = useCouncil((s) => s.setLead);
+
+  const picker =
+    mode === "independent" ? (
+      <Segmented
+        ariaLabel="Who should answer"
+        options={[
+          { label: "Both", dots: ["claude", "gpt"], targets: ["claude", "gpt"] as Speaker[] },
+          { label: "Claude", dots: ["claude"], targets: ["claude"] as Speaker[] },
+          { label: "GPT", dots: ["gpt"], targets: ["gpt"] as Speaker[] },
+        ].map((o) => ({ ...o, dots: o.dots as Speaker[], active: same(o.targets, targets), onSelect: () => setTargets(o.targets) }))}
+      />
+    ) : (
+      <Segmented
+        ariaLabel={LEAD_ROLE[mode]}
+        prefix={LEAD_ROLE[mode]}
+        options={(["claude", "gpt"] as Speaker[]).map((s) => ({
+          label: s === "claude" ? "Claude" : "GPT",
+          dots: [s],
+          active: lead === s,
+          onSelect: () => setLead(s),
+        }))}
+      />
+    );
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <ModePicker />
+      {picker}
     </div>
   );
 };

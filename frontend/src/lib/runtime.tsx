@@ -32,6 +32,8 @@ function convertMessage(m: Message): ThreadMessageLike {
     status: m.status,
     error: m.error,
     durationMs: m.duration_ms,
+    intermediate: m.intermediate,
+    turnId: m.turn_id,
   };
   return {
     id: m.id,

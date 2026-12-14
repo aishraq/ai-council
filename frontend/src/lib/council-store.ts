@@ -1,7 +1,31 @@
 import { create } from "zustand";
-import { api, readTurnEvents, type Conversation, type Message, type Speaker, type TurnEvent } from "./api";
+import { api, readTurnEvents, type Conversation, type Message, type Mode, type Speaker, type TurnEvent } from "./api";
 
 const TARGETS_KEY = "ai-council:targets";
+const MODE_KEY = "ai-council:mode";
+const LEAD_KEY = "ai-council:lead";
+const MODES: Mode[] = ["independent", "brainstorm", "debate", "council"];
+
+function load<T>(key: string, valid: (v: unknown) => v is T, fallback: T): T {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (valid(saved)) return saved;
+  } catch {
+    // storage unavailable or malformed; fall through to the default
+  }
+  return fallback;
+}
+
+function save(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // storage unavailable; the choice still applies for this session
+  }
+}
+
+const isMode = (v: unknown): v is Mode => MODES.includes(v as Mode);
+const isSpeaker = (v: unknown): v is Speaker => v === "claude" || v === "gpt";
 
 function loadTargets(): Speaker[] {
   try {
@@ -42,6 +66,8 @@ type CouncilState = {
   runningTurnByConversation: Record<string, string>;
   sendingTo: string | null;
   targets: Speaker[];
+  mode: Mode;
+  lead: Speaker;
   error: string | null;
 
   refreshConversations: () => Promise<void>;
@@ -50,7 +76,11 @@ type CouncilState = {
   renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   setTargets: (targets: Speaker[]) => void;
+  setMode: (mode: Mode) => void;
+  setLead: (lead: Speaker) => void;
   send: (text: string) => Promise<void>;
+  regenerateTurn: () => Promise<void>;
+  regenerateMessage: (messageId: string) => Promise<void>;
   stop: () => Promise<void>;
   clearError: () => void;
 };
@@ -73,10 +103,16 @@ export const useCouncil = create<CouncilState>((set, get) => {
     switch (e.event) {
       case "turn_started":
         set((s) => ({ runningTurnByConversation: { ...s.runningTurnByConversation, [cid]: e.data.turn_id } }));
-        // Replayed turns restart from empty text, then rebuild from the deltas that follow.
+        // A (re)started turn drops its old replies; replays then rebuild them from the events that follow.
         patchMessages(cid, (list) =>
-          upsert(list, [e.data.user_message, ...e.data.messages.map((m) => ({ ...m, content: "" }))]),
+          upsert(
+            list.filter((m) => !(m.turn_id === e.data.turn_id && m.role === "assistant")),
+            [e.data.user_message, ...e.data.messages.map((m) => ({ ...m, content: "" }))],
+          ),
         );
+        break;
+      case "message_started":
+        patchMessages(cid, (list) => upsert(list, [{ ...e.data.message, content: "" }]));
         break;
       case "delta":
         patchMessages(cid, (list) =>
@@ -128,6 +164,24 @@ export const useCouncil = create<CouncilState>((set, get) => {
     }
   };
 
+  /** Start a server-side run for a conversation and follow its events. */
+  const run = async (cid: string, start: () => Promise<Response>) => {
+    set({ sendingTo: cid, error: null });
+    try {
+      const res = await start();
+      if (!res.ok) {
+        await readTurnEvents(res, () => {});
+        return;
+      }
+      set({ sendingTo: null });
+      await follow(cid, res);
+    } catch (err) {
+      set({ error: String(err) });
+    } finally {
+      set({ sendingTo: null });
+    }
+  };
+
   return {
     conversations: [],
     conversationsLoaded: false,
@@ -137,6 +191,8 @@ export const useCouncil = create<CouncilState>((set, get) => {
     runningTurnByConversation: {},
     sendingTo: null,
     targets: loadTargets(),
+    mode: load(MODE_KEY, isMode, "independent"),
+    lead: load(LEAD_KEY, isSpeaker, "claude"),
     error: null,
 
     refreshConversations: async () => {
@@ -191,9 +247,21 @@ export const useCouncil = create<CouncilState>((set, get) => {
       set({ targets });
     },
 
+    setMode: (mode) => {
+      save(MODE_KEY, mode);
+      set({ mode });
+    },
+
+    setLead: (lead) => {
+      save(LEAD_KEY, lead);
+      set({ lead });
+    },
+
     send: async (rawText) => {
       const { text, targets: mentioned } = parseMentions(rawText);
-      const targets = mentioned ?? get().targets;
+      const { mode, lead } = get();
+      // In the paired modes the first target leads (opens, argues for, or chairs); @mention picks the lead.
+      const targets = mode === "independent" ? (mentioned ?? get().targets) : [mentioned?.[0] ?? lead];
       let cid = get().currentId;
       set({ sendingTo: cid ?? "new", error: null });
       try {
@@ -202,7 +270,7 @@ export const useCouncil = create<CouncilState>((set, get) => {
           cid = conv.id;
           set((s) => ({ currentId: conv.id, conversations: [conv, ...s.conversations], messagesById: { ...s.messagesById, [conv.id]: [] } }));
         }
-        const res = await api.startTurn(cid, text, targets);
+        const res = await api.startTurn(cid, text, targets, mode);
         if (!res.ok) {
           await readTurnEvents(res, () => {});
           return;
@@ -214,6 +282,16 @@ export const useCouncil = create<CouncilState>((set, get) => {
       } finally {
         set({ sendingTo: null });
       }
+    },
+
+    regenerateTurn: async () => {
+      const cid = get().currentId;
+      if (cid) await run(cid, () => api.regenerateTurn(cid));
+    },
+
+    regenerateMessage: async (messageId) => {
+      const cid = get().currentId;
+      if (cid) await run(cid, () => api.regenerateMessage(messageId));
     },
 
     stop: async () => {

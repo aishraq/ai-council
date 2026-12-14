@@ -13,9 +13,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import Settings, load_settings
-from .orchestrator import MODES, ActiveTurn, Orchestrator, TurnConflict
+from .modes import MODES
+from .orchestrator import ActiveTurn, NotRegenerable, Orchestrator, TurnConflict
 from .providers import SPEAKERS
 from .store import Store
+
+
+BUSY = "A reply is already being generated in this conversation"
 
 
 class CreateConversation(BaseModel):
@@ -128,7 +132,30 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         try:
             turn = orchestrator().start_turn(cid, body.text, targets, body.mode)
         except TurnConflict:
-            raise HTTPException(409, "A reply is already being generated in this conversation")
+            raise HTTPException(409, BUSY)
+        return _sse_response(turn)
+
+    @app.post("/api/conversations/{cid}/regenerate")
+    async def regenerate_turn(cid: str) -> StreamingResponse:
+        require_conversation(cid)
+        try:
+            turn = orchestrator().regenerate_turn(cid)
+        except TurnConflict:
+            raise HTTPException(409, BUSY)
+        except NotRegenerable as exc:
+            raise HTTPException(400, str(exc))
+        return _sse_response(turn)
+
+    @app.post("/api/messages/{mid}/regenerate")
+    async def regenerate_message(mid: str) -> StreamingResponse:
+        if not store().get_message(mid):
+            raise HTTPException(404, "Message not found")
+        try:
+            turn = orchestrator().regenerate_message(mid)
+        except TurnConflict:
+            raise HTTPException(409, BUSY)
+        except NotRegenerable as exc:
+            raise HTTPException(400, str(exc))
         return _sse_response(turn)
 
     @app.get("/api/turns/{tid}/events")

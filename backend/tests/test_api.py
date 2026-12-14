@@ -30,8 +30,8 @@ def test_turn_streams_both_models_and_persists(client):
 
     kinds = [e for e, _ in events]
     assert kinds[0] == "turn_started" and kinds[-1] == "turn_done"
-    started = events[0][1]
-    assert [m["author"] for m in started["messages"]] == ["claude", "gpt"]
+    started = [d["message"] for e, d in events if e == "message_started"]
+    assert [m["author"] for m in started] == ["claude", "gpt"]
 
     done = {d["message_id"]: d for e, d in events if e == "message_done"}
     assert {d["status"] for d in done.values()} == {"complete"}
@@ -111,5 +111,5 @@ def test_validation(client):
     url = f"/api/conversations/{conv['id']}/turns"
     assert client.post(url, json={"text": "hi", "targets": []}).status_code == 422
     assert client.post(url, json={"text": "hi", "targets": ["gemini"]}).status_code == 422
-    assert client.post(url, json={"text": "hi", "mode": "debate"}).status_code == 422
+    assert client.post(url, json={"text": "hi", "mode": "chess"}).status_code == 422
     assert client.post(url, json={"text": ""}).status_code == 422

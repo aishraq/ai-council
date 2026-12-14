@@ -19,8 +19,8 @@ const Welcome: FC = () => (
     </div>
     <h1 className="text-2xl font-semibold tracking-tight">What are we thinking about?</h1>
     <p className="text-muted-foreground mt-2 max-w-md text-sm">
-      Claude and GPT share this conversation and can see each other's replies. Pick who answers below, or start a
-      message with @claude or @gpt.
+      Claude and GPT share this conversation and can see each other's replies. Choose a mode and who answers below,
+      or start a message with @claude or @gpt.
     </p>
   </div>
 );

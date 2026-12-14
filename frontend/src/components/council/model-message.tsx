@@ -2,10 +2,11 @@ import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { SyntaxHighlighter } from "@/components/assistant-ui/elements/shiki-highlighter.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import type { Author, MessageStatus } from "@/lib/api";
+import { useCouncil } from "@/lib/council-store";
 import { cn } from "@/lib/utils";
 import { ActionBarPrimitive, AuiIf, MessagePrimitive, useAuiState } from "@assistant-ui/react";
-import { CheckIcon, CopyIcon, SquareIcon, TriangleAlertIcon } from "lucide-react";
-import type { FC } from "react";
+import { CheckIcon, ChevronRightIcon, CopyIcon, RefreshCwIcon, SquareIcon, TriangleAlertIcon } from "lucide-react";
+import { useState, type FC } from "react";
 
 type Custom = {
   author?: Author;
@@ -14,6 +15,8 @@ type Custom = {
   status?: MessageStatus;
   error?: string | null;
   durationMs?: number | null;
+  intermediate?: boolean;
+  turnId?: string;
 };
 
 export const MODEL_NAMES: Record<Author, string> = { user: "You", claude: "Claude", gpt: "GPT" };
@@ -38,20 +41,41 @@ function formatDuration(ms: number | null | undefined): string | null {
   return ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 1000)}s`;
 }
 
-const MessageHeader: FC<{ custom: Custom }> = ({ custom }) => {
+const MessageHeader: FC<{ custom: Custom; collapsed?: boolean; onToggle?: () => void }> = ({
+  custom,
+  collapsed,
+  onToggle,
+}) => {
   const author = custom.author ?? "claude";
   const duration = custom.status === "complete" ? formatDuration(custom.durationMs) : null;
-  return (
-    <div className="mb-1 flex items-center gap-2 px-2 text-sm">
+  const content = (
+    <>
+      {onToggle && (
+        <ChevronRightIcon
+          className={cn("text-muted-foreground size-3.5 transition-transform", !collapsed && "rotate-90")}
+        />
+      )}
       <ModelDot author={author} />
       <span className="text-foreground font-medium">{MODEL_NAMES[author]}</span>
       {custom.label && <span className="text-muted-foreground">· {custom.label}</span>}
       {(custom.model || duration) && (
-        <span className="text-muted-foreground/70 text-xs">
-          {[custom.model, duration].filter(Boolean).join(" · ")}
-        </span>
+        <span className="text-muted-foreground/70 text-xs">{[custom.model, duration].filter(Boolean).join(" · ")}</span>
       )}
-    </div>
+      {collapsed && custom.status === "streaming" && (
+        <span className="text-muted-foreground shimmer text-xs">writing…</span>
+      )}
+    </>
+  );
+  if (!onToggle) return <div className="mb-1 flex items-center gap-2 px-2 text-sm">{content}</div>;
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={!collapsed}
+      className="hover:bg-muted/60 mb-1 flex items-center gap-2 rounded-md px-2 py-0.5 text-sm"
+    >
+      {content}
+    </button>
   );
 };
 
@@ -61,36 +85,68 @@ const Thinking: FC<{ author: Author }> = ({ author }) => (
   </div>
 );
 
+/** Regenerate: one reply in independent mode, otherwise the whole turn. Only on the latest turn. */
+const RegenerateButton: FC<{ custom: Custom; messageId: string }> = ({ custom, messageId }) => {
+  const isLatestTurn = useCouncil((s) => {
+    const list = s.currentId ? s.messagesById[s.currentId] : undefined;
+    return list !== undefined && list.at(-1)?.turn_id === custom.turnId;
+  });
+  const regenerateMessage = useCouncil((s) => s.regenerateMessage);
+  const regenerateTurn = useCouncil((s) => s.regenerateTurn);
+  if (!isLatestTurn) return null;
+
+  // Independent replies carry no step label; every other mode labels its steps.
+  const single = !custom.label;
+  return (
+    <TooltipIconButton
+      tooltip={single ? "Regenerate this reply" : "Regenerate this turn"}
+      onClick={() => void (single ? regenerateMessage(messageId) : regenerateTurn())}
+    >
+      <RefreshCwIcon />
+    </TooltipIconButton>
+  );
+};
+
 export const ModelMessage: FC = () => {
   const custom = useAuiState((s) => s.message.metadata.custom) as Custom;
-  const isEmpty = useAuiState((s) =>
-    s.message.content.every((p) => p.type !== "text" || p.text.length === 0),
-  );
+  const messageId = useAuiState((s) => s.message.id);
+  const isEmpty = useAuiState((s) => s.message.content.every((p) => p.type !== "text" || p.text.length === 0));
+  const [collapsed, setCollapsed] = useState(true);
   const author = custom.author ?? "claude";
   const status = custom.status ?? "complete";
+  const collapsible = custom.intermediate === true;
+  const hidden = collapsible && collapsed;
 
   return (
     <MessagePrimitive.Root
       data-slot="aui_assistant-message-root"
       data-role="assistant"
       data-author={author}
-      className="fade-in slide-in-from-bottom-1 animate-in relative duration-150 motion-reduce:animate-none"
+      className={cn(
+        "fade-in slide-in-from-bottom-1 animate-in relative duration-150 motion-reduce:animate-none",
+        collapsible && "-my-3 opacity-90",
+      )}
     >
-      <div
-        className={cn(
-          "border-l-2 pl-2",
-          author === "claude" ? "border-claude/50" : "border-gpt/50",
-        )}
-      >
-        <MessageHeader custom={custom} />
+      <div className={cn("border-l-2 pl-2", author === "claude" ? "border-claude/50" : "border-gpt/50")}>
+        <MessageHeader
+          custom={custom}
+          collapsed={hidden}
+          onToggle={collapsible ? () => setCollapsed((c) => !c) : undefined}
+        />
 
-        {status === "streaming" && isEmpty ? (
-          <Thinking author={author} />
-        ) : (
-          <div className="text-foreground px-2 leading-relaxed wrap-break-word">
-            <MessagePrimitive.Parts components={{ Text: CodeAwareMarkdown }} />
-          </div>
-        )}
+        {!hidden &&
+          (status === "streaming" && isEmpty ? (
+            <Thinking author={author} />
+          ) : (
+            <div
+              className={cn(
+                "text-foreground px-2 leading-relaxed wrap-break-word",
+                collapsible && "text-muted-foreground text-sm",
+              )}
+            >
+              <MessagePrimitive.Parts components={{ Text: CodeAwareMarkdown }} />
+            </div>
+          ))}
 
         {status === "stopped" && (
           <div className="text-muted-foreground mt-1 flex items-center gap-1.5 px-2 text-xs">
@@ -106,26 +162,25 @@ export const ModelMessage: FC = () => {
           </div>
         )}
 
-        <div className="ms-1 flex min-h-8 items-center pt-1">
-          {!isEmpty && (
-          <ActionBarPrimitive.Root
-            hideWhenRunning
-            autohide="never"
-            className="text-muted-foreground flex gap-1"
-          >
-            <ActionBarPrimitive.Copy asChild>
-              <TooltipIconButton tooltip="Copy">
-                <AuiIf condition={(s) => s.message.isCopied}>
-                  <CheckIcon />
-                </AuiIf>
-                <AuiIf condition={(s) => !s.message.isCopied}>
-                  <CopyIcon />
-                </AuiIf>
-              </TooltipIconButton>
-            </ActionBarPrimitive.Copy>
-          </ActionBarPrimitive.Root>
-          )}
-        </div>
+        {!hidden && (
+          <div className="ms-1 flex min-h-8 items-center pt-1">
+            <ActionBarPrimitive.Root hideWhenRunning autohide="never" className="text-muted-foreground flex gap-1">
+              {!isEmpty && (
+                <ActionBarPrimitive.Copy asChild>
+                  <TooltipIconButton tooltip="Copy">
+                    <AuiIf condition={(s) => s.message.isCopied}>
+                      <CheckIcon />
+                    </AuiIf>
+                    <AuiIf condition={(s) => !s.message.isCopied}>
+                      <CopyIcon />
+                    </AuiIf>
+                  </TooltipIconButton>
+                </ActionBarPrimitive.Copy>
+              )}
+              <RegenerateButton custom={custom} messageId={messageId} />
+            </ActionBarPrimitive.Root>
+          </div>
+        )}
       </div>
     </MessagePrimitive.Root>
   );
