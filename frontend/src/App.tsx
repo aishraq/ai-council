@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { useAuiEvent } from "@assistant-ui/react";
 import { ChevronRightIcon, PanelLeftIcon, XIcon } from "lucide-react";
 import { HealthButton, HealthPanel, UpdateNotice } from "@/components/council/health-panel";
-import { useState, type FC } from "react";
+import { useEffect, useState, type FC } from "react";
 
 const Welcome: FC = () => (
   <div className="mx-auto flex w-full flex-col items-center px-4 pb-6 text-center">
@@ -112,8 +112,34 @@ const MainArea: FC = () => {
   );
 };
 
+const WIDE_QUERY = "(min-width: 768px)";
+
+/** True while the window is wide enough for the sidebar to sit beside the chat rather than over it. */
+function useIsWide(): boolean {
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE_QUERY).matches);
+  useEffect(() => {
+    const media = window.matchMedia(WIDE_QUERY);
+    const onChange = () => setWide(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return wide;
+}
+
 export default function App() {
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia("(min-width: 768px)").matches);
+  const wide = useIsWide();
+  const [sidebarOpen, setSidebarOpen] = useState(wide);
+
+  // Crossing the breakpoint resets the sidebar: open beside the chat when wide, tucked away when narrow.
+  useEffect(() => setSidebarOpen(wide), [wide]);
+
+  // On a narrow window the sidebar covers the chat, so close it once something is picked.
+  const currentId = useCouncil((s) => s.currentId);
+  const openFolderId = useCouncil((s) => s.openFolderId);
+  const newChatFolderId = useCouncil((s) => s.newChatFolderId);
+  useEffect(() => {
+    if (!window.matchMedia(WIDE_QUERY).matches) setSidebarOpen(false);
+  }, [currentId, openFolderId, newChatFolderId]);
 
   return (
     <TooltipProvider>
