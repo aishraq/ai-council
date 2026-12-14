@@ -1,0 +1,21 @@
+# Session journal (local only)
+CC_LAST_CHAT.md
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+
+# Local data
+data/
+*.sqlite
+*.sqlite3
+*.db
+
+.DS_Store
