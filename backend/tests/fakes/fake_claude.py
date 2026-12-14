@@ -25,6 +25,10 @@ except (ValueError, KeyError, IndexError):
 # Only the latest user message decides behaviour; earlier turns are history.
 prompt = full.rsplit("[User]\n", 1)[-1]
 
+if os.environ.get("FAKE_CLAUDE_DOWN") == "1":
+    print("fake claude is down", file=sys.stderr)
+    sys.exit(2)
+
 tools = sys.argv[sys.argv.index("--tools") + 1] if "--tools" in sys.argv else ""
 reported_tools = os.environ.get("FAKE_TOOLS", tools)
 changed = os.environ.get("FAKE_FORMAT_CHANGE") == "1"
@@ -80,6 +84,8 @@ if "SEARCH" in prompt and "WebSearch" in tools:
     out({"type": "result", "is_error": False, "result": "Found it [source](https://example.com/a)."})
     sys.exit(0)
 
+if "handoff summary" in prompt:
+    answer(f"Claude summary of {full.count('[User]')} user messages")
 if "FOLDERREPORT" in prompt:
     system = sys.argv[sys.argv.index("--system-prompt") + 1] if "--system-prompt" in sys.argv else ""
     answer(f"instructions={'<folder_instructions>' in system} files={full.count('<folder_files')} images={image_count}")

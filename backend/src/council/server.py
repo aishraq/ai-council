@@ -19,6 +19,8 @@ from pydantic import BaseModel, Field
 from .attachments import ACCEPT, MAX_UPLOAD_BYTES, UnsupportedAttachment, extract
 from .check import REPAIR_HINT, Probe, installed_versions, perform_check, read_checked_versions
 from .config import Settings, load_settings
+from .continuation import SUMMARY_LABEL, summarise
+from .exceptions import ProviderError
 from .modes import MODES
 from .orchestrator import ActiveTurn, NotRegenerable, Orchestrator, TurnConflict
 from .providers import SPEAKERS, codex_effective_model
@@ -160,6 +162,28 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 require_folder(body.folder_id)
             conv = store().move_conversation(cid, body.folder_id)  # type: ignore[assignment]
         return conv
+
+    @app.post("/api/conversations/{cid}/continue", status_code=201)
+    async def continue_conversation(cid: str) -> Dict[str, Any]:
+        """Start a new conversation (same folder) whose first message summarises this one."""
+        conv = require_conversation(cid)
+        if orchestrator().running_turn_for(cid):
+            raise HTTPException(409, BUSY)
+        history = store().list_messages(cid, include_text=True)
+        if not any(m["role"] == "user" for m in history):
+            raise HTTPException(400, "There's nothing to carry over yet")
+        try:
+            text, author, model = await summarise(history, settings, orchestrator().sandbox_dir)
+        except ProviderError as exc:
+            raise HTTPException(502, str(exc))
+
+        title = conv["title"] if conv["title"].endswith("(continued)") else f"{conv['title']} (continued)"
+        new = store().create_conversation(title[:200], conv.get("folder_id"), continued_from=cid)
+        turn = store().create_turn(new["id"], "summary", [author])
+        store().add_message(new["id"], turn["id"], role="assistant", author=author, content=text,
+                            status="complete", label=SUMMARY_LABEL, model=model)
+        store().finish_turn(turn["id"], "complete")
+        return store().get_conversation(new["id"])  # type: ignore[return-value]
 
     # folders
 

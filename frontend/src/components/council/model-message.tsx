@@ -97,6 +97,26 @@ const WebActivityView: FC<{ activity: WebActivity[]; live: boolean }> = ({ activ
 };
 
 export const MODEL_NAMES: Record<Author, string> = { user: "You", claude: "Claude", gpt: "GPT" };
+export const SUMMARY_LABEL = "Summary of earlier chat";
+
+/** On a carried-over summary: a link back to the chat it summarises. */
+const OriginalChatLink: FC = () => {
+  const original = useCouncil((s) => {
+    const from = s.conversations.find((c) => c.id === s.currentId)?.continued_from;
+    return from ? s.conversations.find((c) => c.id === from) : undefined;
+  });
+  const openConversation = useCouncil((s) => s.openConversation);
+  if (!original) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => void openConversation(original.id)}
+      className="text-muted-foreground hover:text-foreground ms-1 truncate text-xs underline-offset-2 hover:underline"
+    >
+      Open the original chat
+    </button>
+  );
+};
 
 const markdownComponents = { SyntaxHighlighter };
 
@@ -170,7 +190,7 @@ const RegenerateButton: FC<{ custom: Custom; messageId: string }> = ({ custom, m
   });
   const regenerateMessage = useCouncil((s) => s.regenerateMessage);
   const regenerateTurn = useCouncil((s) => s.regenerateTurn);
-  if (!isLatestTurn) return null;
+  if (!isLatestTurn || custom.label === SUMMARY_LABEL) return null;
 
   // Independent replies carry no step label; every other mode labels its steps.
   const single = !custom.label;
@@ -260,6 +280,7 @@ export const ModelMessage: FC = () => {
               )}
               <RegenerateButton custom={custom} messageId={messageId} />
             </ActionBarPrimitive.Root>
+            {custom.label === SUMMARY_LABEL && <OriginalChatLink />}
           </div>
         )}
       </div>

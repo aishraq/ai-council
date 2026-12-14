@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+    continued_from TEXT REFERENCES conversations(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -126,7 +127,10 @@ class Store:
                 "activity": "TEXT NOT NULL DEFAULT '[]'",
             },
             "turns": {"web": "INTEGER NOT NULL DEFAULT 0"},
-            "conversations": {"folder_id": "TEXT REFERENCES folders(id) ON DELETE SET NULL"},
+            "conversations": {
+                "folder_id": "TEXT REFERENCES folders(id) ON DELETE SET NULL",
+                "continued_from": "TEXT REFERENCES conversations(id) ON DELETE SET NULL",
+            },
             "attachments": {"folder_id": "TEXT REFERENCES folders(id) ON DELETE CASCADE"},
         }
         for table, columns in added.items():
@@ -153,11 +157,13 @@ class Store:
 
     # conversations
 
-    def create_conversation(self, title: Optional[str] = None, folder_id: Optional[str] = None) -> Dict[str, Any]:
+    def create_conversation(self, title: Optional[str] = None, folder_id: Optional[str] = None,
+                            continued_from: Optional[str] = None) -> Dict[str, Any]:
         cid, now = new_id(), _now()
         self._exec(
-            "INSERT INTO conversations (id, title, folder_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-            (cid, title or DEFAULT_TITLE, folder_id, now, now),
+            "INSERT INTO conversations (id, title, folder_id, continued_from, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (cid, title or DEFAULT_TITLE, folder_id, continued_from, now, now),
         )
         return self.get_conversation(cid)  # type: ignore[return-value]
 

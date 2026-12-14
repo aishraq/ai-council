@@ -23,6 +23,7 @@ import { useCouncil } from "@/lib/council-store";
 import { cn } from "@/lib/utils";
 import {
   ChevronRightIcon,
+  MessageSquarePlusIcon,
   FolderIcon,
   FolderInputIcon,
   FolderOpenIcon,
@@ -96,7 +97,8 @@ const ChatRow: FC<{ chat: Conversation; nested?: boolean }> = ({ chat, nested })
   const active = useCouncil((s) => s.currentId === chat.id && s.openFolderId === null);
   const running = useCouncil((s) => s.runningTurnByConversation[chat.id] !== undefined);
   const folders = useCouncil((s) => s.folders);
-  const { openConversation, renameConversation, deleteConversation, moveConversation } = useCouncil.getState();
+  const { openConversation, renameConversation, deleteConversation, moveConversation, continueConversation } =
+    useCouncil.getState();
   const [renaming, setRenaming] = useState(false);
 
   if (renaming) {
@@ -122,6 +124,9 @@ const ChatRow: FC<{ chat: Conversation; nested?: boolean }> = ({ chat, nested })
       <RowMenu label={`Options for ${chat.title}`}>
         <DropdownMenuItem onSelect={() => setRenaming(true)}>
           <PencilIcon /> Rename
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={running} onSelect={() => void continueConversation(chat.id)}>
+          <MessageSquarePlusIcon /> Continue in new chat
         </DropdownMenuItem>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>

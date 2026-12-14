@@ -140,6 +140,8 @@ class Orchestrator:
         last = self.store.last_turn(conversation_id)
         if not last:
             raise NotRegenerable("This conversation has no turns yet")
+        if last["mode"] == "summary":
+            raise NotRegenerable("The carried-over summary can't be regenerated; continue from the original chat again")
         turn = self._begin(last["id"], conversation_id)
         self.store.delete_turn_replies(last["id"])
         self.store.finish_turn(last["id"], "running")

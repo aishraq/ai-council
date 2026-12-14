@@ -65,6 +65,8 @@ if "SEARCH" in prompt and web:
                                             "phase": "final_answer"}})
     out({"type": "turn.completed", "usage": {}})
     sys.exit(0)
+if "handoff summary" in prompt:
+    answer(f"GPT summary of {full.count('[User]')} user messages")
 if "FOLDERREPORT" in prompt:
     answer(f"instructions={'<folder_instructions>' in full} files={full.count('<folder_files')} images={image_count}")
 if "REPORT" in prompt:

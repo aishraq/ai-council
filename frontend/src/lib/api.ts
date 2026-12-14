@@ -16,6 +16,7 @@ export type Conversation = {
   id: string;
   title: string;
   folder_id: string | null;
+  continued_from: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -112,6 +113,8 @@ export const api = {
     fetch("/api/conversations", { method: "POST", headers, body: JSON.stringify({ folder_id: folderId }) }).then(
       json<Conversation>,
     ),
+  continueConversation: (id: string) =>
+    fetch(`/api/conversations/${id}/continue`, { method: "POST" }).then(json<Conversation>),
   moveConversation: (id: string, folderId: string | null) =>
     fetch(`/api/conversations/${id}`, { method: "PATCH", headers, body: JSON.stringify({ folder_id: folderId }) }).then(
       json<Conversation>,

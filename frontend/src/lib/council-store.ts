@@ -75,6 +75,8 @@ type CouncilState = {
   openFolderId: string | null;
   /** The folder a new (not yet sent) chat will be created in. */
   newChatFolderId: string | null;
+  /** The conversation currently being summarised into a new one. */
+  continuingId: string | null;
   currentId: string | null;
   messagesById: Record<string, Message[]>;
   loadingId: string | null;
@@ -96,6 +98,7 @@ type CouncilState = {
   addFolderFiles: (id: string, files: File[]) => Promise<void>;
   removeFolderFile: (id: string, attachmentId: string) => Promise<void>;
   moveConversation: (id: string, folderId: string | null) => Promise<void>;
+  continueConversation: (id: string) => Promise<void>;
   openConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
@@ -228,6 +231,7 @@ export const useCouncil = create<CouncilState>((set, get) => {
     folders: [],
     openFolderId: null,
     newChatFolderId: null,
+    continuingId: null,
     currentId: null,
     messagesById: {},
     loadingId: null,
@@ -311,6 +315,20 @@ export const useCouncil = create<CouncilState>((set, get) => {
         set((s) => ({ conversations: s.conversations.map((c) => (c.id === id ? conv : c)) }));
       } catch (err) {
         set({ error: String(err) });
+      }
+    },
+
+    continueConversation: async (id) => {
+      if (get().continuingId) return;
+      set({ continuingId: id, error: null });
+      try {
+        const next = await api.continueConversation(id);
+        await get().refreshConversations();
+        await get().openConversation(next.id);
+      } catch (err) {
+        set({ error: `Couldn't continue in a new chat: ${String(err).replace(/^Error: \d+: /, "")}` });
+      } finally {
+        set({ continuingId: null });
       }
     },
 

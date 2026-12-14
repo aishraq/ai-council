@@ -10,7 +10,7 @@ import { useCouncil } from "@/lib/council-store";
 import { CouncilRuntimeProvider } from "@/lib/runtime";
 import { cn } from "@/lib/utils";
 import { useAuiEvent } from "@assistant-ui/react";
-import { ChevronRightIcon, PanelLeftIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, Loader2Icon, MessageSquarePlusIcon, PanelLeftIcon, XIcon } from "lucide-react";
 import { HealthButton, HealthPanel, UpdateNotice } from "@/components/council/health-panel";
 import { useEffect, useState, type FC } from "react";
 
@@ -62,6 +62,24 @@ const ErrorBanner: FC = () => {
   );
 };
 
+/** Start a fresh chat that carries over a summary of this one. */
+const ContinueButton: FC = () => {
+  const currentId = useCouncil((s) => (s.openFolderId ? null : s.currentId));
+  const running = useCouncil((s) => (s.currentId ? s.runningTurnByConversation[s.currentId] !== undefined : false));
+  const continuing = useCouncil((s) => s.continuingId !== null);
+  const continueConversation = useCouncil((s) => s.continueConversation);
+  if (!currentId) return null;
+  return (
+    <TooltipIconButton
+      tooltip={continuing ? "Summarising this chat…" : "Continue in a new chat, carrying over a summary"}
+      disabled={running || continuing}
+      onClick={() => void continueConversation(currentId)}
+    >
+      {continuing ? <Loader2Icon className="animate-spin" /> : <MessageSquarePlusIcon />}
+    </TooltipIconButton>
+  );
+};
+
 const Header: FC<{ onToggleSidebar: () => void }> = ({ onToggleSidebar }) => {
   const openFolderId = useCouncil((s) => s.openFolderId);
   const title = useCouncil((s) => s.conversations.find((c) => c.id === s.currentId)?.title ?? "New chat");
@@ -97,6 +115,7 @@ const Header: FC<{ onToggleSidebar: () => void }> = ({ onToggleSidebar }) => {
           </>
         )}
       </div>
+      <ContinueButton />
       <HealthButton />
       <ThemeToggle />
     </header>
