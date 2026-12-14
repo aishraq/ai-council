@@ -1,5 +1,13 @@
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -152,10 +160,39 @@ const FolderRow: FC<{ folder: Folder; chats: Conversation[]; expanded: boolean; 
   onToggle,
 }) => {
   const active = useCouncil((s) => s.openFolderId === folder.id);
-  const { openFolder, newChat } = useCouncil.getState();
+  const { openFolder, newChat, deleteFolder } = useCouncil.getState();
+  const [confirming, setConfirming] = useState(false);
   const Icon = expanded ? FolderOpenIcon : FolderIcon;
+  const files = folder.attachments.length;
   return (
     <div>
+      <Dialog open={confirming} onOpenChange={setConfirming}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete “{folder.name}”?</DialogTitle>
+            <DialogDescription>
+              This removes the folder's instructions
+              {files ? ` and its ${files} file${files === 1 ? "" : "s"}` : ""}. Its{" "}
+              {chats.length ? `${chats.length} chat${chats.length === 1 ? "" : "s"} are` : "chats are"} kept and move
+              to Chats.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setConfirming(false);
+                void deleteFolder(folder.id);
+              }}
+            >
+              Delete folder
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <div className={rowClass(active)}>
         <button type="button" aria-label={expanded ? "Collapse" : "Expand"} onClick={onToggle} className="text-muted-foreground -ms-1 p-0.5">
           <ChevronRightIcon className={cn("size-3.5 transition-transform", expanded && "rotate-90")} />
@@ -177,6 +214,10 @@ const FolderRow: FC<{ folder: Folder; chats: Conversation[]; expanded: boolean; 
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => openFolder(folder.id)}>
             <PencilIcon /> Instructions and files
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}>
+            <TrashIcon /> Delete folder…
           </DropdownMenuItem>
         </RowMenu>
       </div>
