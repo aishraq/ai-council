@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import tempfile
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .attachments import ACCEPT, MAX_UPLOAD_BYTES, UnsupportedAttachment, extract
-from .check import installed_versions, read_checked_versions
+from .check import REPAIR_HINT, Probe, installed_versions, perform_check, read_checked_versions
 from .config import Settings, load_settings
 from .modes import MODES
 from .orchestrator import ActiveTurn, NotRegenerable, Orchestrator, TurnConflict
@@ -80,6 +81,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             sandbox.cleanup()
 
     app = FastAPI(title="AI Council", lifespan=lifespan)
+    check_lock = asyncio.Lock()
 
     def store() -> Store:
         return app.state.store
@@ -176,6 +178,46 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         except NotRegenerable as exc:
             raise HTTPException(400, str(exc))
         return _sse_response(turn)
+
+    @app.post("/api/check")
+    async def run_health_check() -> StreamingResponse:
+        """The same live check as `./council check`, streamed probe by probe for the Health panel."""
+        if check_lock.locked():
+            raise HTTPException(409, "A health check is already running")
+
+        async def events() -> AsyncIterator[str]:
+            async with check_lock:
+                queue: asyncio.Queue = asyncio.Queue()
+                versions = await installed_versions(settings)
+                yield _sse({"event": "started", "data": {"versions": versions}})
+
+                def on_probe(probe: Probe) -> None:
+                    queue.put_nowait({k: getattr(probe, k) for k in ("cli", "name", "status", "detail", "seconds", "error")})
+
+                task = asyncio.create_task(perform_check(settings, on_probe, versions))
+                try:
+                    while not task.done() or not queue.empty():
+                        getter = asyncio.create_task(queue.get())
+                        done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+                        if getter in done:
+                            yield _sse({"event": "probe", "data": getter.result()})
+                        else:
+                            getter.cancel()
+                    result = task.result()
+                finally:
+                    if not task.done():  # the browser went away mid-check: stop the CLIs
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                yield _sse({"event": "done", "data": {
+                    "ok": result.ok,
+                    "diagnostics": str(result.diagnostics.relative_to(settings.data_dir.parent))
+                    if result.diagnostics and settings.data_dir.parent in result.diagnostics.parents
+                    else (str(result.diagnostics) if result.diagnostics else None),
+                    "repair_hint": None if result.ok else REPAIR_HINT,
+                }})
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/api/attachments", status_code=201)
     async def upload_attachment(file: UploadFile = File(...)) -> Dict[str, Any]:

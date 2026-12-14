@@ -90,3 +90,28 @@ def test_health_reports_changed_versions(client, settings):
     (settings.data_dir / "cli-versions.json").write_text(
         json.dumps({"claude": "1.0.0 (Claude Code)", "codex": "codex-cli 9.8.0"}))
     assert client.get("/api/health").json()["versions"]["changed"] == ["codex"]
+
+
+def test_check_endpoint_streams_each_probe(client, settings, codex_config):
+    from .test_api import read_sse
+
+    with client.stream("POST", "/api/check") as r:
+        assert r.status_code == 200
+        events = read_sse(r)
+    kinds = [e for e, _ in events]
+    assert kinds[0] == "started" and kinds[-1] == "done"
+    probes = [d for e, d in events if e == "probe"]
+    assert {p["cli"] for p in probes} == {"claude", "codex"}
+    assert all(p["status"] == "pass" for p in probes), probes
+    assert events[-1][1] == {"ok": True, "diagnostics": None, "repair_hint": None}
+    assert client.get("/api/health").json()["versions"]["changed"] == []
+
+
+def test_check_endpoint_reports_failure_and_where_evidence_is(client, settings, codex_config, monkeypatch):
+    from .test_api import read_sse
+
+    monkeypatch.setenv("FAKE_FORMAT_CHANGE", "1")
+    with client.stream("POST", "/api/check") as r:
+        done = read_sse(r)[-1][1]
+    assert done["ok"] is False
+    assert "diagnostics" in done["diagnostics"] and "/council-doctor" in done["repair_hint"]

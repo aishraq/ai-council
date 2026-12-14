@@ -10,8 +10,8 @@ import { CouncilRuntimeProvider } from "@/lib/runtime";
 import { cn } from "@/lib/utils";
 import { useAuiEvent } from "@assistant-ui/react";
 import { PanelLeftIcon, XIcon } from "lucide-react";
-import { api, type Health } from "@/lib/api";
-import { useEffect, useState, type FC } from "react";
+import { HealthButton, HealthPanel, UpdateNotice } from "@/components/council/health-panel";
+import { useState, type FC } from "react";
 
 const Welcome: FC = () => (
   <div className="mx-auto flex w-full flex-col items-center px-4 pb-6 text-center">
@@ -58,36 +58,6 @@ const ErrorBanner: FC = () => {
   );
 };
 
-/** A gentle notice when a CLI changed since the last passing `./council check`. */
-const UpdateNotice: FC = () => {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [dismissed, setDismissed] = useState(false);
-  useEffect(() => {
-    api.health().then(setHealth, () => {});
-  }, []);
-  const changed = health?.versions.changed ?? [];
-  if (dismissed || changed.length === 0) return null;
-  const { installed, checked } = health!.versions;
-  const describe = (cli: "claude" | "codex") => {
-    const name = cli === "claude" ? "Claude Code" : "Codex";
-    return checked[cli] ? `${name} (${checked[cli]} → ${installed[cli]})` : `${name} (${installed[cli]})`;
-  };
-  const neverChecked = !health!.versions.checked.checked_at;
-  return (
-    <div className="border-border bg-muted/50 text-muted-foreground mx-auto mt-2 flex w-full max-w-2xl items-center gap-2 rounded-md border px-3 py-2 text-sm">
-      <span className="min-w-0 flex-1">
-        {neverChecked
-          ? "The CLIs haven't been health-checked yet. "
-          : `${changed.map(describe).join(" and ")} changed since the last health check. `}
-        Run <code className="text-foreground">./council check</code> in the terminal to confirm everything still works.
-      </span>
-      <TooltipIconButton tooltip="Dismiss" onClick={() => setDismissed(true)}>
-        <XIcon />
-      </TooltipIconButton>
-    </div>
-  );
-};
-
 const Header: FC<{ onToggleSidebar: () => void }> = ({ onToggleSidebar }) => {
   const title = useCouncil((s) => s.conversations.find((c) => c.id === s.currentId)?.title ?? "New chat");
   return (
@@ -96,6 +66,7 @@ const Header: FC<{ onToggleSidebar: () => void }> = ({ onToggleSidebar }) => {
         <PanelLeftIcon />
       </TooltipIconButton>
       <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
+      <HealthButton />
       <ThemeToggle />
     </header>
   );
@@ -108,6 +79,7 @@ export default function App() {
     <TooltipProvider>
       <CouncilRuntimeProvider>
         <AttachmentErrorListener />
+        <HealthPanel />
         <div className="bg-background text-foreground flex h-full overflow-hidden">
           {/* Sidebar: inline on wide screens, an overlay on narrow ones */}
           <aside

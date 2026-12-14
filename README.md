@@ -68,11 +68,11 @@ The app depends on the `claude` and `codex` programs and the exact format of wha
 
 The first is that a reply the app can't read is shown as an error, not a blank bubble. The message says the CLI's output format may have changed and points you to the check.
 
-The second is `./council check`. It sends each CLI a handful of tiny test messages through the same code the app uses, and confirms seven things: replies come back and can be read, the subscription login is used rather than an API key, the models have no tools with web search off and only web tools with it on, a model asked to create a file cannot, web search works, images get through, and GPT's model name is found. It takes about 40 seconds and uses a few messages' worth of your subscription. When something fails, the raw output of each failing call is saved under `data/diagnostics/`.
+The second is the health check. Run it from the stethoscope button in the app's header, or with `./council check` in a terminal; both run the same thing. It sends each CLI a handful of tiny test messages through the same code the app uses, and confirms seven things: replies come back and can be read, the subscription login is used rather than an API key, the models have no tools with web search off and only web tools with it on, a model asked to create a file cannot, web search works, images get through, and GPT's model name is found. It takes about 40 seconds and uses a few messages' worth of your subscription. When something fails, the raw output of each failing call is saved under `data/diagnostics/`.
 
-The third is a notice in the app whenever an installed CLI's version differs from the one that last passed the check. A passing check records the versions and clears the notice.
+The third is a notice in the app whenever an installed CLI's version differs from the one that last passed the check, with a button that opens the health check. A passing check records the versions and clears the notice.
 
-If the check fails, open this project in Claude Code and run `/council-doctor`. That skill reads the diagnostics, works out what changed and proposes a minimal fix for you to review. It never fixes a failure by loosening the lockdown or the billing protection. Those failures are reported to you instead.
+If the check fails, the repair procedure is in `docs/MAINTENANCE.md`. In Claude Code, run `/council-doctor` from this project. With Codex, ask it to follow `docs/MAINTENANCE.md`; `AGENTS.md` points it there. Either way, the agent reads the saved diagnostics, works out what changed and proposes a minimal fix for you to review. It never fixes a failure by loosening the lockdown or the billing protection; those failures are reported to you instead. If the CLI that broke is the one you would use for the repair, use the other one.
 
 ## Configuration
 

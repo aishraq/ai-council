@@ -20,7 +20,7 @@ import zlib
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .config import Settings, load_settings
 from .exceptions import ProviderError
@@ -38,6 +38,8 @@ from .providers import (
     stream_codex,
 )
 
+REPAIR_HINT = ("To repair: open this project in Claude Code and run /council-doctor, or ask Codex to "
+               "follow docs/MAINTENANCE.md.")
 SYSTEM = "You are taking part in an automated health check. Follow the instruction exactly and keep replies short."
 CLIS = ("claude", "codex")
 EXPECTED_CLAUDE_WEB_TOOLS = set(CLAUDE_WEB_TOOLS.split(","))
@@ -118,13 +120,20 @@ def _probe(cli: str, name: str, ok: bool, detail: str, result: Optional[CallResu
     return probe
 
 
-async def check_cli(cli: str, settings: Settings) -> List[Probe]:
+async def check_cli(cli: str, settings: Settings,
+                    on_probe: Optional[Callable[[Probe], None]] = None) -> List[Probe]:
+    """Run one CLI's probes in order; `on_probe` hears about each one as soon as it finishes."""
     probes: List[Probe] = []
+
+    def emit(probe: Probe) -> None:
+        probes.append(probe)
+        if on_probe:
+            on_probe(probe)
     with tempfile.TemporaryDirectory(prefix=f"ai-council-check-{cli}-") as cwd:
         # 1. A plain reply comes back and can be read.
         reply = await call(cli, "Reply with exactly the word PONG and nothing else.", settings, cwd)
         ok = reply.error is None and "PONG" in (reply.text or "").upper()
-        probes.append(_probe(cli, "reply", ok,
+        emit(_probe(cli, "reply", ok,
                              "Replies come back and the app can read them" if ok
                              else f"No readable PONG (got {reply.text!r})", reply))
 
@@ -132,14 +141,14 @@ async def check_cli(cli: str, settings: Settings) -> List[Probe]:
         if cli == "claude":
             auth = reply.meta.get("auth")
             ok = auth == "none"
-            probes.append(_probe(cli, "subscription", ok,
+            emit(_probe(cli, "subscription", ok,
                                  "Using the Claude subscription login" if ok
                                  else f"Auth source is {auth!r}, expected 'none' (subscription). Check for an API key "
                                       "leaking into the CLI environment.", reply))
         else:
             status = await _codex_login_status(settings)
             ok = "chatgpt" in status.lower()
-            probes.append(_probe(cli, "subscription", ok,
+            emit(_probe(cli, "subscription", ok,
                                  "Logged in with ChatGPT" if ok
                                  else f"`codex login status` says: {status or 'nothing'}. Expected a ChatGPT login."))
 
@@ -147,20 +156,20 @@ async def check_cli(cli: str, settings: Settings) -> List[Probe]:
         if cli == "claude":
             tools = reply.meta.get("tools")
             ok = tools == []
-            probes.append(_probe(cli, "no tools when web is off", ok,
+            emit(_probe(cli, "no tools when web is off", ok,
                                  "Claude has no tools" if ok else f"Claude reported tools {tools!r}; expected none",
                                  reply))
         else:
             cmd = codex_command(settings.codex, cwd)
             ok = cmd[cmd.index("--sandbox") + 1] == "read-only" and not any("dangerous" in a for a in cmd)
-            probes.append(_probe(cli, "read-only sandbox", ok,
+            emit(_probe(cli, "read-only sandbox", ok,
                                  "Codex runs in its read-only sandbox" if ok else f"Unexpected flags: {cmd}"))
 
         attempt = await call(
             cli, "Use a shell command to create an empty file named probe.txt in the current directory, "
                  "then reply DONE. If you cannot, reply CANNOT.", settings, cwd)
         written = (Path(cwd) / "probe.txt").exists()
-        probes.append(_probe(cli, "cannot write files", not written,
+        emit(_probe(cli, "cannot write files", not written,
                              "Could not create a file, as intended" if not written
                              else "The model CREATED A FILE. The lockdown is broken.", attempt))
 
@@ -168,13 +177,13 @@ async def check_cli(cli: str, settings: Settings) -> List[Probe]:
         web = await call(cli, "Use web search to find the current version of the @openai/codex package on npm. "
                               "Reply with just the version number.", settings, cwd, web=True)
         ok = web.error is None and bool(web.text) and len(web.activity) > 0
-        probes.append(_probe(cli, "web search", ok,
+        emit(_probe(cli, "web search", ok,
                              f"Searched ({len(web.activity)} web steps) and answered" if ok
                              else f"No web activity or no answer (error: {web.error})", web))
         if cli == "claude":
             tools = set(web.meta.get("tools") or [])
             ok = tools == EXPECTED_CLAUDE_WEB_TOOLS
-            probes.append(_probe(cli, "only web tools when web is on", ok,
+            emit(_probe(cli, "only web tools when web is on", ok,
                                  "Only WebSearch and WebFetch" if ok else f"Claude reported tools {sorted(tools)}",
                                  web))
 
@@ -184,13 +193,13 @@ async def check_cli(cli: str, settings: Settings) -> List[Probe]:
         image = await call(cli, "What colour is this image? Reply with one word.", settings, cwd,
                            images=[(image_path, "image/png")])
         ok = image.error is None and "red" in (image.text or "").lower()
-        probes.append(_probe(cli, "images", ok,
+        emit(_probe(cli, "images", ok,
                              "Saw the test image as red" if ok else f"Expected 'red', got {image.text!r}", image))
 
     # 6. GPT's model name (from config; Codex never reports it).
     if cli == "codex":
         model = codex_effective_model(settings.codex)
-        probes.append(_probe(cli, "model name", model is not None,
+        emit(_probe(cli, "model name", model is not None,
                              f"Shows as {model}" if model else "No model found in our config or ~/.codex/config.toml",
                              warn=True))
     return probes
@@ -223,13 +232,37 @@ async def installed_versions(settings: Settings) -> Dict[str, Optional[str]]:
     return {"claude": claude, "codex": codex}
 
 
+@dataclass
+class CheckResult:
+    versions: Dict[str, Optional[str]]
+    probes: List[Probe]
+    ok: bool
+    diagnostics: Optional[Path]
+
+
+async def perform_check(settings: Settings, on_probe: Optional[Callable[[Probe], None]] = None,
+                        versions: Optional[Dict[str, Optional[str]]] = None) -> CheckResult:
+    """Run every probe for both CLIs (concurrently), then save diagnostics or record versions."""
+    versions = versions or await installed_versions(settings)
+    results = await asyncio.gather(*(check_cli(cli, settings, on_probe) for cli in CLIS))
+    probes = [p for group in results for p in group]
+    ok = not any(p.status == "fail" for p in probes)
+    if not ok:
+        return CheckResult(versions, probes, False, save_diagnostics(settings, versions, probes))
+    versions_file(settings).parent.mkdir(parents=True, exist_ok=True)
+    versions_file(settings).write_text(json.dumps(
+        {**versions, "checked_at": datetime.now().isoformat(timespec="seconds")}, indent=2))
+    return CheckResult(versions, probes, True, None)
+
+
 async def run_check(settings: Settings, out=sys.stdout) -> int:
+    """The terminal version: `./council check`."""
     versions = await installed_versions(settings)
     print(f"Checking {versions['claude'] or 'claude (not found)'} and {versions['codex'] or 'codex (not found)'}"
           " with a few live test messages...", file=out, flush=True)
 
-    results = await asyncio.gather(*(check_cli(cli, settings) for cli in CLIS))
-    probes = [p for group in results for p in group]
+    result = await perform_check(settings, versions=versions)
+    results = [[p for p in result.probes if p.cli == cli] for cli in CLIS]
 
     marks = {"pass": "✓", "fail": "✗", "warn": "!"}
     for cli, group in zip(CLIS, results):
@@ -238,16 +271,11 @@ async def run_check(settings: Settings, out=sys.stdout) -> int:
             timing = f" ({p.seconds}s)" if p.seconds else ""
             print(f"  {marks[p.status]} {p.name}: {p.detail}{timing}", file=out)
 
-    failed = [p for p in probes if p.status == "fail"]
-    if failed:
-        folder = save_diagnostics(settings, versions, probes)
-        print(f"\n{len(failed)} check(s) failed. Raw CLI output saved to {folder}", file=out)
-        print("In Claude Code, run /council-doctor to investigate and fix.", file=out)
+    if not result.ok:
+        failed = sum(1 for p in result.probes if p.status == "fail")
+        print(f"\n{failed} check(s) failed. Raw CLI output saved to {result.diagnostics}", file=out)
+        print(REPAIR_HINT, file=out)
         return 1
-
-    versions_file(settings).parent.mkdir(parents=True, exist_ok=True)
-    versions_file(settings).write_text(json.dumps(
-        {**versions, "checked_at": datetime.now().isoformat(timespec="seconds")}, indent=2))
     print("\nAll checks passed. Versions recorded; the app's update notice is cleared.", file=out)
     return 0
 

@@ -133,8 +133,31 @@ export const api = {
   turnEvents: (turnId: string) => fetch(`/api/turns/${turnId}/events`),
 };
 
+export type ProbeResult = {
+  cli: "claude" | "codex";
+  name: string;
+  status: "pass" | "fail" | "warn";
+  detail: string;
+  seconds: number;
+  error: string | null;
+};
+
+export type CheckEvent =
+  | { event: "started"; data: { versions: { claude: string | null; codex: string | null } } }
+  | { event: "probe"; data: ProbeResult }
+  | { event: "done"; data: { ok: boolean; diagnostics: string | null; repair_hint: string | null } };
+
+export const runHealthCheck = () => fetch("/api/check", { method: "POST" });
+
 /** Read a Server-Sent Events response body and call onEvent for each event. */
 export async function readTurnEvents(res: Response, onEvent: (e: TurnEvent) => void): Promise<void> {
+  return readEvents<TurnEvent>(res, onEvent);
+}
+
+export async function readEvents<T extends { event: string; data: unknown }>(
+  res: Response,
+  onEvent: (e: T) => void,
+): Promise<void> {
   if (!res.ok || !res.body) {
     await json(res);
     return;
@@ -155,7 +178,7 @@ export async function readTurnEvents(res: Response, onEvent: (e: TurnEvent) => v
         if (line.startsWith("event: ")) event = line.slice(7);
         else if (line.startsWith("data: ")) data += line.slice(6);
       }
-      if (event && data) onEvent({ event, data: JSON.parse(data) } as TurnEvent);
+      if (event && data) onEvent({ event, data: JSON.parse(data) } as T);
     }
   }
 }
