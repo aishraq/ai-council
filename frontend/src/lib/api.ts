@@ -1,0 +1,122 @@
+export type Speaker = "claude" | "gpt";
+export type Author = Speaker | "user";
+export type MessageStatus = "streaming" | "complete" | "stopped" | "error";
+
+export type Conversation = {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Message = {
+  id: string;
+  conversation_id: string;
+  turn_id: string;
+  role: "user" | "assistant";
+  author: Author;
+  model: string | null;
+  label: string | null;
+  content: string;
+  status: MessageStatus;
+  error: string | null;
+  duration_ms: number | null;
+  created_at: string;
+};
+
+export type ConversationDetail = Conversation & {
+  messages: Message[];
+  running_turn_id: string | null;
+};
+
+export type TurnEvent =
+  | {
+      event: "turn_started";
+      data: {
+        turn_id: string;
+        conversation_id: string;
+        mode: string;
+        user_message: Message;
+        messages: Message[];
+      };
+    }
+  | { event: "delta"; data: { message_id: string; text: string } }
+  | {
+      event: "message_done";
+      data: {
+        message_id: string;
+        status: MessageStatus;
+        content: string;
+        error: string | null;
+        model: string | null;
+        duration_ms: number;
+      };
+    }
+  | { event: "turn_done"; data: { turn_id: string; status: string } };
+
+async function json<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      // body was not JSON
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+const headers = { "content-type": "application/json" };
+
+export const api = {
+  listConversations: () => fetch("/api/conversations").then(json<Conversation[]>),
+  getConversation: (id: string) => fetch(`/api/conversations/${id}`).then(json<ConversationDetail>),
+  createConversation: () =>
+    fetch("/api/conversations", { method: "POST", headers, body: "{}" }).then(json<Conversation>),
+  renameConversation: (id: string, title: string) =>
+    fetch(`/api/conversations/${id}`, { method: "PATCH", headers, body: JSON.stringify({ title }) }).then(
+      json<Conversation>,
+    ),
+  deleteConversation: async (id: string) => {
+    const res = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
+    if (!res.ok && res.status !== 404) throw new Error(`${res.status}: ${res.statusText}`);
+  },
+  stopTurn: (turnId: string) =>
+    fetch(`/api/turns/${turnId}/stop`, { method: "POST" }).then(json<{ stopped: boolean }>),
+
+  startTurn: (conversationId: string, text: string, targets: Speaker[]) =>
+    fetch(`/api/conversations/${conversationId}/turns`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text, targets, mode: "independent" }),
+    }),
+  turnEvents: (turnId: string) => fetch(`/api/turns/${turnId}/events`),
+};
+
+/** Read a Server-Sent Events response body and call onEvent for each event. */
+export async function readTurnEvents(res: Response, onEvent: (e: TurnEvent) => void): Promise<void> {
+  if (!res.ok || !res.body) {
+    await json(res);
+    return;
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let boundary;
+    while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let event = "";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event: ")) event = line.slice(7);
+        else if (line.startsWith("data: ")) data += line.slice(6);
+      }
+      if (event && data) onEvent({ event, data: JSON.parse(data) } as TurnEvent);
+    }
+  }
+}
