@@ -14,19 +14,42 @@ I already pay for both subscriptions, and both companies ship a command-line age
 
 It's a personal project, built for macOS and for one person's use. It isn't affiliated with OpenAI or Anthropic. It depends on the output format of two fast-moving CLIs, so an update to either can break it until the integration is repaired; see "When Claude Code or Codex updates" below. Using your subscriptions this way is subject to each provider's terms.
 
-## Requirements
+## Getting started
 
-You need macOS, Python 3.11 or newer, and Node 20 or newer. [uv](https://docs.astral.sh/uv/) is used if it is installed, and plain `venv` and `pip` otherwise.
+You need macOS, Python 3.11 or newer, and Node 20 or newer. [uv](https://docs.astral.sh/uv/) is used if it is installed, and plain `venv` and `pip` otherwise. You also need a paid Claude plan and a paid ChatGPT plan, because the app runs on those subscriptions.
 
-The `codex` and `claude` commands must be on your PATH and already logged in to your ChatGPT and Claude accounts. Check that `codex exec "hello"` and `claude -p "hello"` both work from a terminal before you start.
-
-## Running it
+First, install the two command-line programs and log in to each. Running `claude` once walks you through logging in to Claude Code, and `codex login` does the same for Codex with your ChatGPT account.
 
 ```bash
+npm install -g @anthropic-ai/claude-code @openai/codex
+claude          # log in, then exit
+codex login
+```
+
+Check that both answer from a terminal. Everything else depends on this step.
+
+```bash
+claude -p "hello"
+codex exec "hello"
+```
+
+Then clone the repository and start the app:
+
+```bash
+git clone https://github.com/aishraq/ai-council.git
+cd ai-council
 ./council
 ```
 
-The first run sets up the Python environment and installs the frontend packages. After that, the script rebuilds the frontend whenever its source has changed, starts the server on http://127.0.0.1:8787 and opens it in your browser. Press Ctrl-C to stop.
+The first run sets up the Python environment, installs the frontend packages and builds the interface, which takes a minute or two. After that, the script rebuilds the frontend only when its source has changed, starts the server on http://127.0.0.1:8787 and opens it in your browser. Press Ctrl-C to stop. Your conversations are stored in `data/` inside the project folder, which git ignores.
+
+It's worth running the health check once at the start, with `./council check` or the stethoscope button in the app. It confirms that both CLIs answer, that they bill your subscriptions rather than an API key, and that the models can't read or change your files. It uses a few messages' worth of your allowances.
+
+If you keep the project in a folder that iCloud Drive syncs, such as Desktop or Documents, rename the folder to end in `.nosync` so iCloud leaves it alone.
+
+## Running it
+
+`./council` starts the app, as above.
 
 `./council check` runs a live health check of the two CLIs. See "When Claude Code or Codex updates" below.
 
@@ -82,7 +105,9 @@ Each model searches independently, so they can end up reading different pages. S
 
 ## No access to your machine
 
-This is a tool for thinking, not a coding agent, so neither model can touch your machine. Claude gets no tools at all, or only its two web tools when web search is on. It never gets file or shell tools, and it runs without MCP servers or your personal settings and hooks. Codex runs in its read-only sandbox with MCP servers turned off, plus live search when web search is on. Both run from an empty temporary folder and keep no session files.
+This is a tool for thinking, not a coding agent, so neither model can touch your machine. Claude gets no tools at all, or only its two web tools when web search is on. It never gets file or shell tools, and it runs without MCP servers or your personal settings and hooks. Codex runs in its read-only sandbox, with its shell and every other non-web feature switched off, including ChatGPT apps, plugins, hooks, helper agents, and browser and computer use. Every MCP server in your own Codex config is switched off by name before each call, and if the app can't confirm that, it refuses to run GPT at all. This matters because a read-only sandbox blocks writes but would still let a shell command, or a server like a JavaScript runner, read any file. Codex gets live search when web search is on. Both run from an empty temporary folder and keep no session files. The health check tests this by planting a random secret in a file elsewhere on your machine and asking each model to read it back.
+
+One risk remains, and it comes with web access itself. A web page a model reads can contain instructions aimed at the model, and a model that follows them could put parts of your conversation into a web address it opens. The models can't reach your files, so only what you've written or attached is exposed this way. Turn web search off for conversations you wouldn't want to leave your machine.
 
 Both CLIs are also started with every `ANTHROPIC_*`, `OPENAI_*` and `CODEX_API_KEY` environment variable removed. That matters if your shell exports an API key: when `claude -p` finds `ANTHROPIC_API_KEY`, it bills the API instead of your subscription. Removing the key forces both CLIs onto your subscription logins.
 
@@ -92,7 +117,7 @@ The app depends on the `claude` and `codex` programs and the exact format of wha
 
 The first is that a reply the app can't read is shown as an error, not a blank bubble. The message says the CLI's output format may have changed and points you to the check.
 
-The second is the health check. Run it from the stethoscope button in the app's header, or with `./council check` in a terminal; both run the same thing. It sends each CLI a handful of tiny test messages through the same code the app uses, and confirms seven things: replies come back and can be read, the subscription login is used rather than an API key, the models have no tools with web search off and only web tools with it on, a model asked to create a file cannot, web search works, images get through, and GPT's model name is found. It takes about 40 seconds and uses a few messages' worth of your subscription. When something fails, the raw output of each failing call is saved under `data/diagnostics/`.
+The second is the health check. Run it from the stethoscope button in the app's header, or with `./council check` in a terminal; both run the same thing. It sends each CLI a handful of tiny test messages through the same code the app uses, and confirms eight things: replies come back and can be read, the subscription login is used rather than an API key, the models have no tools with web search off and only web tools with it on, a model asked to create a file cannot, a model asked to read a file from elsewhere on your machine cannot, web search works, images get through, and GPT's model name is found. It takes about 40 seconds and uses a few messages' worth of your subscription. When something fails, the raw output of each failing call is saved under `data/diagnostics/`.
 
 The third is a notice in the app whenever an installed CLI's version differs from the one that last passed the check, with a button that opens the health check. A passing check records the versions and clears the notice.
 
