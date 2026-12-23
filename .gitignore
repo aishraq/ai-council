@@ -1,5 +1,14 @@
-# Session journal (local only)
+# Internal working notes. This repo is public, so these stay on the
+# maintainer's machine and are never committed.
 CC_LAST_CHAT.md
+PRODUCT.md
+SOLUTION_CONTEXT.md
+BACKLOG.md
+CLAUDE.local.md
+docs/DEEP_RESEARCH_PLAN.md
+docs/research-runs/
+course-ai-council/
+.claude/learning-journal.md
 
 # Python
 __pycache__/

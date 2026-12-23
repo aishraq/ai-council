@@ -6,6 +6,14 @@ It runs both models through the Codex CLI and the Claude Code CLI, using the sub
 
 It started from [ajfisher/llm-advisors](https://github.com/ajfisher/llm-advisors) (MIT licence), which runs a structured council of CLI-backed models. This project keeps that project's provider wrappers and council prompts and puts a chat interface in front of them.
 
+## Background
+
+I use ChatGPT and Claude side by side when I'm working through an idea. They notice different things, and the second opinion is often where the useful part is. In practice, that meant copying answers between two browser tabs, which loses context and turns the conversation into a relay. I wanted one conversation where both models read the same transcript and could respond to each other directly.
+
+I already pay for both subscriptions, and both companies ship a command-line agent (Codex and Claude Code) that runs on that subscription. AI Council drives those two programs from a local server, so there's no API billing. Because those CLIs are coding agents, a good share of the engineering went into the opposite of their usual job: making sure the models can't touch the machine they run on. They get web access and nothing else. The other main piece is a deep research mode, which neither CLI offers: the app drives a staged research run and checks that the models actually read sources rather than stopping after one search.
+
+It's a personal project, built for macOS and for one person's use. It isn't affiliated with OpenAI or Anthropic. It depends on the output format of two fast-moving CLIs, so an update to either can break it until the integration is repaired; see "When Claude Code or Codex updates" below. Using your subscriptions this way is subject to each provider's terms.
+
 ## Requirements
 
 You need macOS, Python 3.11 or newer, and Node 20 or newer. [uv](https://docs.astral.sh/uv/) is used if it is installed, and plain `venv` and `pip` otherwise.
@@ -38,7 +46,11 @@ The menu in the message box chooses how the models work together.
 
 **Council** has both models answer and then review both answers anonymously, without knowing which one they wrote. A chair then writes the final answer, and is expected to explain any disagreement it resolved. The answers and reviews are shown as collapsed rows you can expand. Later messages only see the chair's synthesis.
 
-In the three paired modes the selector picks the lead model instead: who opens the brainstorm, who argues for, or who chairs.
+**Research** is for questions that need real digging, and it always uses the web. It works in two steps. When you send your question, the lead model replies within a minute or so with a research brief: what it thinks you want to know, the four to eight sub-questions it plans to cover, and which model takes each. Press **Start research** to run it, or reply in Research mode to change the scope, which produces a revised brief. **Discard** drops a brief you don't want.
+
+A run takes about 10 to 25 minutes and uses far more of your subscription allowances than a normal message, so start one deliberately. The two models research the sub-questions in parallel. The app counts each one's searches, page reads and distinct websites, and sends back any sub-question whose research was too thin, up to twice. Then each model checks the other's key claims against the cited sources, and the lead writes a cited report with a section on what is disputed or uncertain. The report ends with a note on method that the app writes from its own counts. The findings and checks behind the report are collapsed rows above it, with their search counts showing while they run. Later messages see only the question and the report. If one model fails partway, the other finishes the run, and the report says no independent check took place.
+
+In the paired modes and Research, the selector picks the lead model instead: who opens the brainstorm, who argues for, who chairs, or who leads the research.
 
 Every reply can be copied. Replies in the most recent turn can be regenerated: in Chat mode the button reruns just that model's reply, and in the other modes it reruns the whole turn. The stop button halts a reply and keeps whatever text had arrived. Closing or reloading the tab does not stop a reply. Open the conversation again and it carries on streaming.
 
@@ -102,13 +114,24 @@ effort = "high"                   # optional
 [providers.codex]
 model = "gpt-6-sol"               # leave unset to use your Codex config's default
 effort = "medium"                 # optional, sets model_reasoning_effort
+
+[research]                        # deep research; these are the defaults
+effort = "high"                   # reasoning effort for research calls, for both models
+min_searches = 5                  # a sub-question needs all three of these, summed over its passes,
+min_pages = 4                     #   or it is sent back for more depth
+min_sites = 3
+max_pushes = 2                    # how many times a shallow sub-question is sent back
+call_timeout = 900                # seconds before a research call counts as failed
+max_parallel_per_model = 2
 ```
 
 Conversations are stored in `data/council.sqlite3`, which git ignores. Delete that file to start with a clean slate.
 
 ## Project layout
 
-The backend is in `backend/`. It is a FastAPI app with SQLite storage and the CLI wrappers, and it streams each turn to the browser as Server-Sent Events. The frontend is in `frontend/`. It is Vite, React, Tailwind and shadcn, with [assistant-ui](https://www.assistant-ui.com) for the chat interface. `PRODUCT.md` describes what the app is for, and `SOLUTION_CONTEXT.md` records the engineering decisions, open items and test results.
+The backend is in `backend/`. It is a FastAPI app with SQLite storage and the CLI wrappers, and it streams each turn to the browser as Server-Sent Events. The frontend is in `frontend/`. It is Vite, React, Tailwind and shadcn, with [assistant-ui](https://www.assistant-ui.com) for the chat interface. Everything specific to the two CLIs is in `backend/src/council/providers.py`, and `docs/MAINTENANCE.md` documents exactly what the app expects from each one. `AGENTS.md` orients coding agents working on the project.
+
+The backend tests (`./council test`) and the browser tests (`./council e2e`) run against fake versions of both CLIs in `backend/tests/fakes/`, so they are free and never touch your conversations.
 
 ## Licence
 
