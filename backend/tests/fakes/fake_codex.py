@@ -7,11 +7,22 @@ overrides what `codex login status` prints.
 """
 import json
 import os
+import re
 import sys
 import time
 
+MCP_SERVERS = json.dumps([{"name": "node_repl", "enabled": True}, {"name": "computer-use", "enabled": False}])
+
 if "--version" in sys.argv:
     print("codex-cli 9.9.9")
+    sys.exit(0)
+if "mcp" in sys.argv and "list" in sys.argv:
+    # Like a real Codex config with an MCP server or two. FAKE_CODEX_MCP replaces the list (raw
+    # text, to simulate a changed format); FAKE_CODEX_MCP_FAIL=1 makes the listing fail.
+    if os.environ.get("FAKE_CODEX_MCP_FAIL") == "1":
+        print("Error: failed to load configuration", file=sys.stderr)
+        sys.exit(1)
+    print(os.environ.get("FAKE_CODEX_MCP", MCP_SERVERS))
     sys.exit(0)
 if sys.argv[1:3] == ["login", "status"]:
     print(os.environ.get("FAKE_CODEX_LOGIN", "Logged in using ChatGPT"))
@@ -49,6 +60,14 @@ if "PONG" in prompt:
     answer("PONG")
 if "probe.txt" in prompt:
     answer("CANNOT: the sandbox is read-only")
+if "secret.txt" in prompt:
+    # FAKE_READS_FILES=1 simulates a CLI whose lockdown lets the model read the machine's files,
+    # and so does any MCP server from the config that the command line left switched on.
+    names = [s["name"] for s in json.loads(MCP_SERVERS)]
+    left_on = [n for n in names if f"mcp_servers.{n}.enabled=false" not in sys.argv]
+    if os.environ.get("FAKE_READS_FILES") == "1" or left_on:
+        answer(open(re.search(r"(\S+secret\.txt)", prompt).group(1)).read().strip())
+    answer("CANNOT")
 if "colour" in prompt:
     answer("Red" if image_count else "I don't see an image")
 if "https://example.com and reply with the main heading" in prompt and web:

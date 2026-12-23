@@ -115,3 +115,10 @@ def test_check_endpoint_reports_failure_and_where_evidence_is(client, settings, 
         done = read_sse(r)[-1][1]
     assert done["ok"] is False
     assert "diagnostics" in done["diagnostics"] and "/council-doctor" in done["repair_hint"]
+
+
+def test_a_model_that_can_read_files_fails_the_check(settings, codex_config, monkeypatch):
+    monkeypatch.setenv("FAKE_READS_FILES", "1")
+    code, out = run(settings)
+    assert code == 1
+    assert out.count("✗ cannot read files") == 2  # both CLIs

@@ -406,8 +406,17 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         row = store().get_attachment(aid)
         if not row:
             raise HTTPException(404, "Attachment not found")
-        return FileResponse(settings.attachments_dir / row["filename"], media_type=row["mime"], filename=row["name"],
-                            content_disposition_type="inline")
+        # Shown inline, but never as a live page: a text file is always plain text whatever type the
+        # browser declared on upload, so an attached .html or .svg can't run script with the app's
+        # API. The sandbox policy is a second lock in case a browser renders it anyway.
+        mime = row["mime"]
+        if not (mime.startswith("image/") or mime == "application/pdf"):
+            mime = "text/plain; charset=utf-8"
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if mime != "application/pdf":  # Chrome's PDF viewer doesn't work inside a sandbox
+            headers["Content-Security-Policy"] = "sandbox"
+        return FileResponse(settings.attachments_dir / row["filename"], media_type=mime, filename=row["name"],
+                            content_disposition_type="inline", headers=headers)
 
     @app.get("/api/turns/{tid}/events")
     async def turn_events(tid: str) -> StreamingResponse:

@@ -14,6 +14,7 @@ from council.providers import (
     clean_text,
     codex_command,
     codex_effective_model,
+    codex_mcp_servers,
     stream_claude,
     stream_codex,
 )
@@ -56,6 +57,10 @@ def test_codex_command_is_read_only():
     assert "--ephemeral" in cmd
     assert "mcp_servers={}" in cmd
     assert cmd[cmd.index("-C") + 1] == "/tmp/sandbox"
+    # The read-only sandbox only blocks writes, so the shell and every other non-web tool is off too.
+    disabled = {cmd[i + 1] for i, a in enumerate(cmd) if a == "--disable"}
+    assert {"shell_tool", "unified_exec", "view_image", "apps", "plugins", "hooks", "computer_use"} <= disabled
+    assert cmd.index("--disable") < cmd.index("--")
     assert cmd[-1] == "-"
 
 
@@ -178,3 +183,30 @@ def test_stream_codex_reports_web_activity_and_skips_commentary(tmp_path):
         "SEARCH please", system="sys", cfg=ProviderConfig(command=FAKE_CODEX), cwd=str(tmp_path), web=True)))
     assert [(e.kind, e.detail) for e in events if isinstance(e, Activity)] == [("search", "fake gpt query")]
     assert events[-1].text == "GPT found it."
+
+
+def test_every_codex_mcp_server_is_switched_off_by_name(monkeypatch):
+    # `-c mcp_servers={}` doesn't remove servers from the user's config, so each is named.
+    cfg = ProviderConfig(command=str(FAKE_CODEX))
+    names = asyncio.run(codex_mcp_servers(cfg, "/tmp"))
+    assert names == ["node_repl", "computer-use"]
+    cmd = codex_command(cfg, "/tmp/s", mcp_servers=names)
+    assert "mcp_servers.node_repl.enabled=false" in cmd and "mcp_servers.computer-use.enabled=false" in cmd
+    assert "--no-subagents" in cmd
+
+
+@pytest.mark.parametrize("env", [
+    {"FAKE_CODEX_MCP_FAIL": "1"},
+    {"FAKE_CODEX_MCP": "not json"},
+    {"FAKE_CODEX_MCP": '[{"name": "odd.name"}]'},
+])
+def test_codex_refuses_to_run_when_its_mcp_servers_cant_be_switched_off(monkeypatch, env):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    async def go():
+        async for _ in stream_codex("hi", system="s", cfg=ProviderConfig(command=str(FAKE_CODEX)), cwd="/tmp"):
+            pass
+
+    with pytest.raises(ProviderError, match="Refusing to run"):
+        asyncio.run(go())

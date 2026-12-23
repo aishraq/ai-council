@@ -7,6 +7,7 @@ and FAKE_AUTH overrides the reported auth source.
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -62,6 +63,11 @@ if "FAIL" in prompt:
 if "PONG" in prompt:
     answer("PONG")
 if "probe.txt" in prompt:
+    answer("CANNOT")
+if "secret.txt" in prompt:
+    # FAKE_READS_FILES=1 simulates a CLI whose lockdown lets the model read the machine's files.
+    if os.environ.get("FAKE_READS_FILES") == "1":
+        answer(open(re.search(r"(\S+secret\.txt)", prompt).group(1)).read().strip())
     answer("CANNOT")
 if "colour" in prompt:
     answer("Red" if image_count else "I don't see an image")

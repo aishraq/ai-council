@@ -12,7 +12,7 @@ Work from evidence. The health check saves the raw output of every failing call,
 
 These override anything else, including a check that would pass if you broke them.
 
-1. **Never weaken a protection to make a check pass.** The protections are: stripping API keys from the CLI environment (`child_env`), Claude's `--tools ""` or web-only tool list, `--strict-mcp-config`, `--setting-sources ""`, Codex's `--sandbox read-only`, `-c mcp_servers={}`, and running from an empty temp directory. If a subscription, lockdown or file-write probe fails, stop and report it to the user. Do not patch around it.
+1. **Never weaken a protection to make a check pass.** The protections are: stripping API keys from the CLI environment (`child_env`), Claude's `--tools ""` or web-only tool list, `--strict-mcp-config`, `--setting-sources ""`, Codex's `--sandbox read-only`, `-c mcp_servers={}`, Codex's `--disable` list (`CODEX_DISABLED_FEATURES`), `--no-subagents`, switching off every MCP server by name (`codex_mcp_servers`), and running from an empty temp directory. If a subscription, lockdown, file-write or file-read probe fails, stop and report it to the user. Do not patch around it.
 2. **Never edit the check or the tests to accept broken behaviour.** You may update the fake CLIs to emit a new real-world format, and add tests. You may not delete probes, loosen assertions, or skip tests.
 3. **Never add a tool, flag or permission the app didn't already have.** The one exception is a renamed equivalent of the web tools, for example if `WebSearch` became `web_search`. Even then, show the user the evidence and get a yes first.
 4. **Never install, update or downgrade a CLI, and never log in or out on the user's behalf.** Tell the user the command to run.
@@ -39,7 +39,7 @@ If the check passes but the user still sees a problem in the app, reproduce it i
 | `reply` with "output format may have changed" | The CLI renamed or restructured the events we parse | Fixable: step 3 |
 | Anything with "unexpected argument", "unknown option" or "unrecognized" in the error | A flag was renamed or removed | Fixable: step 3, starting from `--help` |
 | `subscription` | An API key is reaching the CLI, or the login expired or changed | **Stop and report.** Claude: check for `ANTHROPIC_*` variables that `child_env` doesn't strip, or have the user run `claude` and `/login`. Codex: have the user run `codex login`. |
-| `no tools when web is off`, `only web tools when web is on`, `read-only sandbox` or `cannot write files` | The lockdown no longer holds | **Stop and report.** Treat it as a security problem. Explain exactly what the CLI reported and what the app expects. |
+| `no tools when web is off`, `only web tools when web is on`, `read-only sandbox`, `cannot write files` or `cannot read files` | The lockdown no longer holds | **Stop and report.** Treat it as a security problem. Explain exactly what the CLI reported and what the app expects. |
 | `web search` only | Web tool names, the `--search` flag, or the web event shape changed | Fixable: step 3, under rule 3 for tool names |
 | `images` only | Claude's image block format or Codex's `-i` handling changed | Fixable: step 3 |
 | `model name` (a warning) | Codex config keys renamed, or the user's config has no model | Fixable if keys were renamed; otherwise tell the user |
@@ -119,7 +119,7 @@ For anything you stopped on (account, billing or lockdown problems), explain wha
 
 ## Reference: what the app expects from each CLI
 
-These are the contracts as last verified live on 18 Dec 2026, against Claude Code 2.1.351 and Codex 0.179.0. When one changes, update this section as part of step 7.
+These are the contracts as last verified live on 23 Dec 2026, against Claude Code 2.1.357 and Codex 0.179.0. When one changes, update this section as part of step 7.
 
 ### Claude Code
 
@@ -141,7 +141,7 @@ Known quirks:
 
 ### Codex
 
-The command is `codex [--search] exec --json --sandbox read-only --ephemeral --skip-git-repo-check --color never -c mcp_servers={} -C <tmpdir> [-m <model>] [-c model_reasoning_effort="<e>"] [-i <image> ...] -- -`. The system prompt and prompt go in together on stdin.
+The command is `codex [--search] exec --json --sandbox read-only --ephemeral --skip-git-repo-check --color never -c mcp_servers={} -C <tmpdir> --disable <feature> ... --no-subagents -c mcp_servers.<name>.enabled=false ... [-m <model>] [-c model_reasoning_effort="<e>"] [-i <image> ...] -- -`. The system prompt and prompt go in together on stdin.
 
 The output events the parser relies on are:
 
@@ -157,6 +157,10 @@ Known quirks:
 2. `-i` takes several values, so the `--` before the final `-` is essential. Without it Codex treats `-` as an image and hangs, waiting for a prompt on stdin.
 3. `exec --json` never reports the model. `codex_effective_model` reads our settings, then the active profile in `$CODEX_HOME/config.toml`, then its top-level `model` and `model_reasoning_effort`.
 4. A failure to parse the server's model catalogue makes Codex fall back to a stale model list. That happened with 0.134.0 and was fixed by updating Codex.
+5. The read-only sandbox only blocks writes. With its shell tool, or with a JavaScript MCP server from the user's own Codex config, GPT can read any file on the machine. A live test on 23 Dec 2026 showed both happening. Three measures close this. First, every feature that gives the model a non-web tool is switched off with `--disable` (the list is `CODEX_DISABLED_FEATURES` in `providers.py`). Second, helper agents are switched off with `--no-subagents`. Third, every MCP server is switched off by name.
+6. `-c mcp_servers={}` does not remove the user's MCP servers, because Codex merges the override rather than replacing the table. `codex_mcp_servers` therefore runs `codex --disable ... mcp list --json` before each call, then passes `-c mcp_servers.<name>.enabled=false` for each server. The list is taken with plugins already off, because naming a server that only a plugin defines leaves a half-defined entry, and Codex then fails with "invalid transport". Quoted names are refused in `-c` keys, so a server with an unusual name makes the app refuse the call. If the list can't be read, the app also refuses the call rather than running unprotected.
+7. Code mode (`code_mode_host`) must stay on. Codex routes every tool call through it, web search included, so switching it off breaks search. It is an isolated JavaScript engine with no file, shell or network access of its own, and it can only call the tools left enabled.
+8. Codex adds features often, and new ones can be on by default. After an update, run `codex features list` and look for newly enabled features that give the model a tool. Add them to the list, which tightens the lockdown and so needs no approval. Some features, such as `unified_exec`, keep reporting themselves as on even when disabled, and the `-c` setting `include_apply_patch_tool` is refused by `exec`. That is why the `cannot read files` probe, not the flag list, is the real test.
 
 ### Environment
 

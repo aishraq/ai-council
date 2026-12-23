@@ -13,12 +13,13 @@ import base64
 import json
 import os
 import re
+import subprocess
 import time
 import tomllib
 from contextlib import aclosing
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional, Union
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Union
 
 from .config import ProviderConfig
 from .exceptions import ProviderError
@@ -280,8 +281,68 @@ async def stream_claude(
     yield Final(final, meta)
 
 
+# Codex features switched off on every call. The read-only sandbox only blocks writes: with the
+# shell tool, code mode or a JavaScript MCP server, GPT could still read any file on the machine
+# (SSH keys, shell profiles, Codex's own login). The others would reach past the app's web-only
+# lockdown in other ways: ChatGPT apps and plugins (the user's connected accounts), the user's
+# Codex hooks, browser and computer use, reading images from disk, image generation and helper
+# agents. Web search is controlled separately by --search. Code mode stays on: Codex now routes
+# every tool call, web search included, through its isolated JavaScript runner, which has no file,
+# shell or network access of its own and can only call the tools left above. Some features report
+# themselves on whatever we ask (unified_exec does), so the health check's file-read probe is the
+# real proof.
+CODEX_DISABLED_FEATURES = (
+    "shell_tool", "unified_exec", "view_image", "apps", "plugins", "remote_plugin",
+    "hooks", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "image_generation",
+    "multi_agent", "goals", "sleep_tool", "tool_suggest", "skill_mcp_dependency_install",
+    "external_agent_memory_import",
+)
+
+# `-c mcp_servers={}` does not remove servers defined in the user's Codex config: the override is
+# merged, not replaced. Each server has to be switched off by name, and a name is only safe to put
+# in a -c key if it is plain (Codex refuses quoted keys there). The list is taken with the features
+# above already off, which drops servers that plugins add; naming one of those would leave a
+# half-defined entry that stops Codex loading its config.
+_PLAIN_MCP_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _codex_disable_flags() -> List[str]:
+    return [arg for feature in CODEX_DISABLED_FEATURES for arg in ("--disable", feature)]
+
+
+async def codex_mcp_servers(cfg: ProviderConfig, cwd: str, env: Optional[Dict[str, str]] = None) -> List[str]:
+    """The name of every MCP server Codex would load, so each can be switched off.
+
+    Fails closed: if the list can't be read, or a name can't be switched off safely, the call is
+    refused rather than run with servers that might give the model file or shell access.
+    """
+    def refuse(why: str) -> ProviderError:
+        return ProviderError("codex", f"Refusing to run: couldn't confirm Codex's MCP servers are off ({why}).")
+
+    # A plain subprocess in a thread: quick, and nothing is left behind if the caller is cancelled.
+    try:
+        proc = await asyncio.to_thread(
+            subprocess.run, [cfg.command, *_codex_disable_flags(), "mcp", "list", "--json"], capture_output=True, cwd=cwd,
+            env=env or child_env(), timeout=30)
+    except FileNotFoundError:
+        raise ProviderError("codex", f"Command not found: {cfg.command}")
+    except subprocess.TimeoutExpired:
+        raise refuse("`codex mcp list` timed out")
+    out, err = proc.stdout, proc.stderr
+    if proc.returncode != 0:
+        raise refuse(f"`codex mcp list` failed: {sanitize_provider_output(err.decode(errors='replace'))[:200]}")
+    try:
+        names = [str(server["name"]) for server in json.loads(out)]
+    except (ValueError, TypeError, KeyError):
+        raise refuse("`codex mcp list --json` printed something unexpected")
+    odd = [n for n in names if not _PLAIN_MCP_NAME.match(n)]
+    if odd:
+        raise refuse(f"server names that can't be switched off by flag: {odd}")
+    return names
+
+
 def codex_command(cfg: ProviderConfig, cwd: str, web: bool = False,
-                  images: Optional[List[Image]] = None) -> List[str]:
+                  images: Optional[List[Image]] = None, mcp_servers: Sequence[str] = ()) -> List[str]:
     # --search is a top-level flag: it must come before the exec subcommand.
     cmd = [cfg.command] + (["--search"] if web else []) + [
         "exec",
@@ -294,6 +355,10 @@ def codex_command(cfg: ProviderConfig, cwd: str, web: bool = False,
         "-c", "mcp_servers={}",
         "-C", cwd,
     ]
+    cmd += _codex_disable_flags()
+    cmd += ["--no-subagents"]
+    for name in mcp_servers:
+        cmd += ["-c", f"mcp_servers.{name}.enabled=false"]
     if cfg.model:
         cmd += ["-m", cfg.model]
     if cfg.effort:
@@ -388,7 +453,8 @@ async def stream_codex(
 
     Messages in the "commentary" phase are narration between steps and are left out.
     """
-    cmd = codex_command(cfg, cwd, web, images)
+    servers = await codex_mcp_servers(cfg, cwd, env)
+    cmd = codex_command(cfg, cwd, web, images, servers)
     started = time.perf_counter()
     parts: List[str] = []
     meta: Dict[str, Any] = {"model": codex_effective_model(cfg)}

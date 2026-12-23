@@ -159,3 +159,13 @@ def test_attachment_only_message_and_validation(client):
 
     bad = upload(client, "deck.pptx", b"PK\x03\x04", "application/octet-stream")
     assert bad.status_code == 415 and "aren't supported" in bad.json()["detail"]
+
+
+def test_an_attached_web_page_is_served_as_plain_text(client):
+    # Served as text/html, its script would run on the app's own origin and could use the API.
+    page = upload(client, "saved.html", b"<script>fetch('/api/conversations')</script>", "text/html")
+    assert page.status_code == 201
+    served = client.get(f"/api/attachments/{page.json()['id']}/content")
+    assert served.headers["content-type"] == "text/plain; charset=utf-8"
+    assert served.headers["x-content-type-options"] == "nosniff"
+    assert served.headers["content-security-policy"] == "sandbox"
