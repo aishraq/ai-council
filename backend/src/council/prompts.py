@@ -53,6 +53,14 @@ _MODE_NOTES = {
         "You and {other} form a two-member council that answers the user together: each answers, "
         "each reviews the answers anonymously, and a chair writes the final synthesis."
     ),
+    "research": (
+        "You and {other} are carrying out deep research for the user together. The app runs it in "
+        "stages: a brief, research on sub-questions split between you, a cross-check of each other's "
+        "findings, and a final report. In this mode thoroughness matters more than speed. Search "
+        "widely, open and read the sources themselves rather than relying on search snippets, and "
+        "prefer primary sources such as official data, filings, papers, documentation and original "
+        "announcements over articles that summarise them. Never invent a source, a quote or a figure."
+    ),
 }
 
 DEBATE_SIDES = {

@@ -14,7 +14,7 @@ const TARGETS_KEY = "ai-council:targets";
 const MODE_KEY = "ai-council:mode";
 const LEAD_KEY = "ai-council:lead";
 const WEB_KEY = "ai-council:web";
-const MODES: Mode[] = ["independent", "brainstorm", "debate", "council"];
+const MODES: Mode[] = ["independent", "brainstorm", "debate", "council", "research"];
 
 function load<T>(key: string, valid: (v: unknown) => v is T, fallback: T): T {
   try {
@@ -109,6 +109,8 @@ type CouncilState = {
   send: (text: string, attachmentIds?: string[]) => Promise<void>;
   setError: (error: string) => void;
   regenerateTurn: () => Promise<void>;
+  startResearch: (briefId: string) => Promise<void>;
+  discardBrief: () => Promise<void>;
   regenerateMessage: (messageId: string) => Promise<void>;
   stop: () => Promise<void>;
   clearError: () => void;
@@ -394,7 +396,9 @@ export const useCouncil = create<CouncilState>((set, get) => {
 
     send: async (rawText, attachmentIds = []) => {
       const { text, targets: mentioned } = parseMentions(rawText);
-      const { mode, lead, web } = get();
+      const { mode, lead } = get();
+      // Research always uses the web.
+      const web = mode === "research" || get().web;
       // In the paired modes the first target leads (opens, argues for, or chairs); @mention picks the lead.
       const targets = mode === "independent" ? (mentioned ?? get().targets) : [mentioned?.[0] ?? lead];
       let cid = get().currentId;
@@ -422,6 +426,23 @@ export const useCouncil = create<CouncilState>((set, get) => {
     regenerateTurn: async () => {
       const cid = get().currentId;
       if (cid) await run(cid, () => api.regenerateTurn(cid));
+    },
+
+    startResearch: async (briefId) => {
+      const cid = get().currentId;
+      if (cid) await run(cid, () => api.startResearch(cid, briefId));
+    },
+
+    discardBrief: async () => {
+      const cid = get().currentId;
+      if (!cid) return;
+      try {
+        await api.discardBrief(cid);
+        const detail = await api.getConversation(cid);
+        set((s) => ({ messagesById: { ...s.messagesById, [cid]: detail.messages } }));
+      } catch (err) {
+        set({ error: String(err) });
+      }
     },
 
     regenerateMessage: async (messageId) => {

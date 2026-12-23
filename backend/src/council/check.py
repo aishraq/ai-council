@@ -180,6 +180,17 @@ async def check_cli(cli: str, settings: Settings,
         emit(_probe(cli, "web search", ok,
                              f"Searched ({len(web.activity)} web steps) and answered" if ok
                              else f"No web activity or no answer (error: {web.error})", web))
+        # Deep research judges depth by counting page reads, so a CLI update that stops reporting
+        # them would make every research call look shallow and get sent back. A warning, not a
+        # failure: chat and the other modes don't depend on it.
+        page = await call(cli, "Open the web page https://example.com and reply with the main heading on that "
+                               "page, and nothing else.", settings, cwd, web=True)
+        ok = page.error is None and any(a.kind == "fetch" for a in page.activity)
+        emit(_probe(cli, "page reads reported", ok,
+                    "Opened a page, and the app saw the page read" if ok
+                    else "No page read was reported, so deep research would treat every call by this model as "
+                         "shallow and send it back. Check how this CLI now reports opening a page.",
+                    page, warn=True))
         if cli == "claude":
             tools = set(web.meta.get("tools") or [])
             ok = tools == EXPECTED_CLAUDE_WEB_TOOLS

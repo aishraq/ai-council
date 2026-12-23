@@ -24,7 +24,7 @@ from .config import Settings, load_settings
 from .continuation import SUMMARY_LABEL, summarise
 from .exceptions import ProviderError
 from .modes import MODES
-from .orchestrator import ActiveTurn, NotRegenerable, Orchestrator, TurnConflict
+from .orchestrator import ActiveTurn, NotRegenerable, NotStartable, Orchestrator, TurnConflict
 from .providers import SPEAKERS, codex_effective_model
 from .store import Store, new_id
 
@@ -57,6 +57,10 @@ class UpdateFolder(BaseModel):
 
 class FolderFile(BaseModel):
     attachment_id: str
+
+
+class StartResearch(BaseModel):
+    brief_id: str
 
 
 class NewTurn(BaseModel):
@@ -296,6 +300,28 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         except TurnConflict:
             raise HTTPException(409, BUSY)
         return _sse_response(turn)
+
+    @app.post("/api/conversations/{cid}/research/start")
+    async def start_research(cid: str, body: StartResearch) -> StreamingResponse:
+        """Carry out the research brief waiting at the end of the chat. Takes 10 to 25 minutes."""
+        require_conversation(cid)
+        try:
+            turn = orchestrator().start_research(cid, body.brief_id)
+        except TurnConflict:
+            raise HTTPException(409, BUSY)
+        except NotStartable as exc:
+            raise HTTPException(400, str(exc))
+        return _sse_response(turn)
+
+    @app.post("/api/conversations/{cid}/research/discard", status_code=204)
+    async def discard_brief(cid: str) -> None:
+        require_conversation(cid)
+        try:
+            orchestrator().discard_brief(cid)
+        except TurnConflict:
+            raise HTTPException(409, BUSY)
+        except NotStartable as exc:
+            raise HTTPException(400, str(exc))
 
     @app.post("/api/conversations/{cid}/regenerate")
     async def regenerate_turn(cid: str) -> StreamingResponse:

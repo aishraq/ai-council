@@ -1,7 +1,7 @@
 export type Speaker = "claude" | "gpt";
 export type Author = Speaker | "user";
 export type MessageStatus = "streaming" | "complete" | "stopped" | "error";
-export type Mode = "independent" | "brainstorm" | "debate" | "council";
+export type Mode = "independent" | "brainstorm" | "debate" | "council" | "research";
 export type WebActivity = { kind: "search" | "fetch"; detail: string };
 export type Attachment = {
   id: string;
@@ -47,6 +47,9 @@ export type Message = {
   intermediate: boolean;
   activity: WebActivity[];
   attachments: Attachment[];
+  /** The mode and status of the message's turn; a research brief is waiting while its turn is "complete". */
+  turn_mode?: string;
+  turn_status?: string;
   created_at: string;
 };
 
@@ -165,6 +168,16 @@ export const api = {
     const body = new FormData();
     body.append("file", file);
     return fetch("/api/attachments", { method: "POST", body }).then(json<Attachment>);
+  },
+  startResearch: (conversationId: string, briefId: string) =>
+    fetch(`/api/conversations/${conversationId}/research/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ brief_id: briefId }),
+    }),
+  discardBrief: async (conversationId: string) => {
+    const res = await fetch(`/api/conversations/${conversationId}/research/discard`, { method: "POST" });
+    if (!res.ok) await json(res);
   },
   regenerateTurn: (conversationId: string) =>
     fetch(`/api/conversations/${conversationId}/regenerate`, { method: "POST" }),

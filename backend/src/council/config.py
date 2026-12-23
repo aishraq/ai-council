@@ -27,6 +27,28 @@ class ProviderConfig:
 
 
 @dataclass
+class ResearchConfig:
+    """Deep research settings. The depth thresholds are starting values, to be tuned from live runs."""
+
+    # Reasoning effort for research calls (passed as each CLI's own effort setting).
+    effort: str | None = "high"
+    # A sub-question's findings count as deep enough once all three are met, summed over its passes.
+    min_searches: int = 5
+    min_pages: int = 4
+    min_sites: int = 3
+    # Times a shallow sub-question is sent back before its findings are accepted as they are.
+    max_pushes: int = 2
+    # Seconds before a research call counts as failed.
+    call_timeout: float = 900
+    # Research calls running at once for each model.
+    max_parallel_per_model: int = 2
+    # Prompt budget in characters, about a quarter of that in tokens; GPT's window is the binding limit.
+    budget_chars: int = 600_000
+    transcript_chars: int = 100_000
+    findings_chars: int = 12_000
+
+
+@dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")
     # The built frontend; served at / when it exists (`npm run build` in frontend/).
@@ -38,6 +60,7 @@ class Settings:
     allowed_hosts: frozenset = frozenset({"127.0.0.1", "localhost", "::1"})
     claude: ProviderConfig = field(default_factory=lambda: ProviderConfig(command="claude", model="opus"))
     codex: ProviderConfig = field(default_factory=lambda: ProviderConfig(command="codex"))
+    research: ResearchConfig = field(default_factory=ResearchConfig)
 
     @property
     def db_path(self) -> Path:
@@ -78,4 +101,13 @@ def load_settings(path: Optional[Path] = None) -> Settings:
     providers = data.get("providers", {})
     _apply_provider(settings.claude, providers.get("claude"))
     _apply_provider(settings.codex, providers.get("codex"))
+
+    research = data.get("research", {})
+    if isinstance(research, dict):
+        for name, current in vars(settings.research).items():
+            value = research.get(name)
+            if name == "effort" and isinstance(value, str):
+                settings.research.effort = value or None
+            elif isinstance(value, (int, float)) and not isinstance(value, bool) and name != "effort":
+                setattr(settings.research, name, type(current)(value))
     return settings

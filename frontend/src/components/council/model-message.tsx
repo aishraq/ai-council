@@ -1,11 +1,13 @@
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { SyntaxHighlighter } from "@/components/assistant-ui/elements/shiki-highlighter.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { Button } from "@/components/ui/button";
 import type { Author, MessageStatus, WebActivity } from "@/lib/api";
 import { useCouncil } from "@/lib/council-store";
 import { cn } from "@/lib/utils";
 import { ActionBarPrimitive, AuiIf, MessagePrimitive, useAuiState } from "@assistant-ui/react";
 import {
+  BookOpenIcon,
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -15,7 +17,7 @@ import {
   SquareIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useState, type FC } from "react";
+import { useEffect, useState, type FC } from "react";
 
 type Custom = {
   author?: Author;
@@ -27,7 +29,11 @@ type Custom = {
   intermediate?: boolean;
   turnId?: string;
   activity?: WebActivity[];
+  turnMode?: string;
+  turnStatus?: string;
 };
+
+export const BRIEF_LABEL = "Research brief";
 
 function hostOf(url: string): string {
   try {
@@ -35,6 +41,17 @@ function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** "6 searches · 4 pages", for a collapsed working step. */
+function countsOf(activity: WebActivity[]): string | null {
+  const searches = activity.filter((a) => a.kind === "search").length;
+  const pages = activity.length - searches;
+  const parts = [
+    searches && `${searches} ${searches === 1 ? "search" : "searches"}`,
+    pages && `${pages} ${pages === 1 ? "page" : "pages"}`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 const describe = (a: WebActivity) => (a.kind === "search" ? `Searching “${a.detail}”` : `Reading ${hostOf(a.detail)}`);
@@ -158,8 +175,13 @@ const MessageHeader: FC<{ custom: Custom; collapsed?: boolean; onToggle?: () => 
       {(custom.model || duration) && (
         <span className="text-muted-foreground/70 text-xs">{[custom.model, duration].filter(Boolean).join(" · ")}</span>
       )}
+      {collapsed && countsOf(custom.activity ?? []) && (
+        <span className="text-muted-foreground/70 text-xs">{countsOf(custom.activity ?? [])}</span>
+      )}
       {collapsed && custom.status === "streaming" && (
-        <span className="text-muted-foreground shimmer text-xs">writing…</span>
+        <span className="text-muted-foreground shimmer text-xs">
+          {(custom.activity ?? []).length ? "researching…" : "writing…"}
+        </span>
       )}
     </>
   );
@@ -190,17 +212,66 @@ const RegenerateButton: FC<{ custom: Custom; messageId: string }> = ({ custom, m
   });
   const regenerateMessage = useCouncil((s) => s.regenerateMessage);
   const regenerateTurn = useCouncil((s) => s.regenerateTurn);
+  // Rerunning research is expensive, so it takes a second click within a few seconds.
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 5000);
+    return () => clearTimeout(t);
+  }, [armed]);
   if (!isLatestTurn || custom.label === SUMMARY_LABEL) return null;
 
   // Independent replies carry no step label; every other mode labels its steps.
   const single = !custom.label;
+  const research = custom.turnMode === "research";
+  if (research && armed) {
+    return (
+      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void regenerateTurn()}>
+        <RefreshCwIcon className="size-3.5" /> Rerun the whole research? It takes 10–25 minutes
+      </Button>
+    );
+  }
   return (
     <TooltipIconButton
-      tooltip={single ? "Regenerate this reply" : "Regenerate this turn"}
-      onClick={() => void (single ? regenerateMessage(messageId) : regenerateTurn())}
+      tooltip={research ? "Rerun the research" : single ? "Regenerate this reply" : "Regenerate this turn"}
+      onClick={() => (research ? setArmed(true) : void (single ? regenerateMessage(messageId) : regenerateTurn()))}
     >
       <RefreshCwIcon />
     </TooltipIconButton>
+  );
+};
+
+/** Under a research brief: start the run, or discard the brief. Replying in Research mode revises it instead. */
+const BriefActions: FC<{ custom: Custom; messageId: string }> = ({ custom, messageId }) => {
+  const waiting = useCouncil((s) => {
+    const cid = s.currentId;
+    const list = cid ? s.messagesById[cid] : undefined;
+    return (
+      cid !== null &&
+      list?.at(-1)?.turn_id === custom.turnId &&
+      s.runningTurnByConversation[cid] === undefined &&
+      s.sendingTo !== cid
+    );
+  });
+  const startResearch = useCouncil((s) => s.startResearch);
+  const discardBrief = useCouncil((s) => s.discardBrief);
+  if (custom.status !== "complete") return null;
+  if (custom.turnStatus === "discarded") {
+    return <div className="text-muted-foreground px-2 pt-1 text-xs">Discarded. Ask a new question to start again.</div>;
+  }
+  if (!waiting) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-2 pt-2">
+      <Button size="sm" onClick={() => void startResearch(messageId)}>
+        <BookOpenIcon className="size-4" /> Start research
+      </Button>
+      <Button size="sm" variant="ghost" onClick={() => void discardBrief()}>
+        Discard
+      </Button>
+      <span className="text-muted-foreground text-xs">
+        Or reply in Research mode to change the scope. A run takes 10 to 25 minutes.
+      </span>
+    </div>
   );
 };
 
@@ -211,7 +282,9 @@ export const ModelMessage: FC = () => {
   const [collapsed, setCollapsed] = useState(true);
   const author = custom.author ?? "claude";
   const status = custom.status ?? "complete";
-  const collapsible = custom.intermediate === true;
+  const isBrief = custom.label === BRIEF_LABEL;
+  // A brief is a hidden working message, but it's shown open: the user needs to read it before starting.
+  const collapsible = custom.intermediate === true && !isBrief;
   const hidden = collapsible && collapsed;
 
   return (
@@ -283,6 +356,8 @@ export const ModelMessage: FC = () => {
             {custom.label === SUMMARY_LABEL && <OriginalChatLink />}
           </div>
         )}
+
+        {isBrief && <BriefActions custom={custom} messageId={messageId} />}
       </div>
     </MessagePrimitive.Root>
   );

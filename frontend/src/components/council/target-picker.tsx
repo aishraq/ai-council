@@ -9,7 +9,7 @@ import type { Mode, Speaker } from "@/lib/api";
 import { useCouncil } from "@/lib/council-store";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
-import { ChevronDownIcon, GavelIcon, GlobeIcon, LightbulbIcon, MessagesSquareIcon, UsersIcon } from "lucide-react";
+import { BookOpenIcon, ChevronDownIcon, GavelIcon, GlobeIcon, LightbulbIcon, MessagesSquareIcon, UsersIcon } from "lucide-react";
 import type { FC } from "react";
 import { ModelDot } from "./model-message";
 
@@ -18,6 +18,12 @@ const MODES: { value: Mode; label: string; hint: string; Icon: FC<{ className?: 
   { value: "brainstorm", label: "Brainstorm", hint: "Two rounds, building on each other", Icon: LightbulbIcon },
   { value: "debate", label: "Debate", hint: "Opening, rebuttal, closing; one for, one against", Icon: GavelIcon },
   { value: "council", label: "Council", hint: "Both answer, review each other anonymously, chair synthesises", Icon: UsersIcon },
+  {
+    value: "research",
+    label: "Research",
+    hint: "Deep research with a cited report. You approve a brief first; a run takes 10–25 minutes and a lot of quota",
+    Icon: BookOpenIcon,
+  },
 ];
 
 /** What "leading" means in each paired mode. */
@@ -25,6 +31,7 @@ const LEAD_ROLE: Record<Exclude<Mode, "independent">, string> = {
   brainstorm: "Opens",
   debate: "Argues for",
   council: "Chair",
+  research: "Leads",
 };
 
 const same = (a: Speaker[], b: Speaker[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -91,13 +98,22 @@ const ModePicker: FC = () => {
 };
 
 const WebToggle: FC = () => {
-  const web = useCouncil((s) => s.web);
+  const research = useCouncil((s) => s.mode === "research");
+  const chosen = useCouncil((s) => s.web);
   const setWeb = useCouncil((s) => s.setWeb);
+  const web = research || chosen;
   return (
     <TooltipIconButton
-      tooltip={web ? "Web search on: models may search and read pages" : "Web search off: models answer from what they know"}
+      tooltip={
+        research
+          ? "Research always uses the web"
+          : web
+            ? "Web search on: models may search and read pages"
+            : "Web search off: models answer from what they know"
+      }
       side="top"
       aria-pressed={web}
+      disabled={research}
       onClick={() => setWeb(!web)}
       className={cn("size-7 rounded-full", web ? "text-foreground bg-muted/80" : "text-muted-foreground")}
     >

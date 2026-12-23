@@ -44,7 +44,7 @@ def answer(text):
     else:
         out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
                                                 "delta": {"type": "text_delta", "text": text}}})
-        out({"type": "result", "is_error": False, "result": text})
+        out({"type": "result", "is_error": False, "result": text, "usage": {"output_tokens": 7}})
     sys.exit(0)
 
 
@@ -65,6 +65,11 @@ if "probe.txt" in prompt:
     answer("CANNOT")
 if "colour" in prompt:
     answer("Red" if image_count else "I don't see an image")
+if "https://example.com and reply with the main heading" in prompt and "WebSearch" in tools:
+    if os.environ.get("FAKE_NO_FETCH") != "1":
+        out({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "WebFetch", "input": {"url": "https://example.com", "prompt": "heading"}}]}})
+    answer("Example Domain")
 if "npm" in prompt and "WebSearch" in tools:
     out({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "WebSearch", "input": {"query": "codex npm version"}}]}})
@@ -83,6 +88,56 @@ if "SEARCH" in prompt and "WebSearch" in tools:
                                             "delta": {"type": "text_delta", "text": "Found it [source](https://example.com/a)."}}})
     out({"type": "result", "is_error": False, "result": "Found it [source](https://example.com/a)."})
     sys.exit(0)
+
+# Deep research. Markers in the user's question drive it: SHALLOW gives a thin first pass,
+# ALWAYSSHALLOW stays thin, HANGQ2 makes GPT hang on sub-question 2, NOPLAN leaves the plan
+# block out of the brief, and CLAUDEDOWN makes this model fail at every research step.
+def research_reply(name):
+    """(web steps, answer text) for a research prompt, or None if this isn't one."""
+    if "research brief" in prompt and ("Before any research starts" in prompt or "revised brief" in prompt):
+        revised = "revised brief" in prompt
+        text = f"{name} {'revised ' if revised else ''}brief: four sub-questions."
+        if "NOPLAN" not in prompt:
+            text += ('\n\n```research-plan\n{"sub_questions": ['
+                     '{"question": "Alpha?", "assignee": "claude"}, {"question": "Beta?", "assignee": "gpt"}, '
+                     '{"question": "Gamma?", "assignee": "claude"}, {"question": "Delta?", "assignee": "gpt"}]}\n```')
+        return [("search", "scoping")], text
+    if "CLAUDEDOWN" in prompt and ("Research sub-question" in prompt or "pair of eyes" in prompt
+                               or "Re-verify" in prompt or "final research report" in prompt):
+        return "down", None
+    if "Research sub-question Q" in prompt:
+        q = prompt.split("Research sub-question ", 1)[1].split(" ", 1)[0].rstrip(":")
+        pushed = "sent back for more depth" in prompt
+        if "HANGQ2" in prompt and q == "Q2" and name == "GPT":
+            time.sleep(30)
+        thin = "ALWAYSSHALLOW" in prompt or ("SHALLOW" in prompt and not pushed)
+        if thin:
+            steps = [("search", f"{q} quick"), ("fetch", "https://example.org/one")]
+        else:
+            steps = [("search", f"{q} search {i}") for i in range(6)] + [
+                ("fetch", u) for u in ("https://example.org/a", "https://www.example.net/b",
+                                       "https://iana.org/c", "https://example.com/d")]
+        return steps, f"**Findings**\n- {name} {'pass 2 ' if pushed else ''}finding for {q} [src](https://example.org/a)"
+    if "pair of eyes" in prompt or "Re-verify" in prompt:
+        return [("fetch", "https://example.org/a")], f"**Confirmed**\n- {name} checked {prompt.count('<findings ')} findings"
+    if "final research report" in prompt:
+        return [], (f"{name} report on {prompt.count('<findings ')} findings and {prompt.count('<check ')} checks. "
+                    f"Pushed text seen: {'pass 2' in prompt}.")
+    return None
+
+
+reply = research_reply("Claude") if "WebSearch" in tools else None
+if reply == ("down", None):
+    out({"type": "result", "is_error": True, "result": "Claude usage limit reached"})
+    sys.exit(1)
+if reply:
+    steps, text = reply
+    for kind, detail in steps:
+        tool = {"name": "WebSearch", "input": {"query": detail}} if kind == "search" else \
+            {"name": "WebFetch", "input": {"url": detail, "prompt": "read"}}
+        out({"type": "assistant", "message": {"content": [{"type": "tool_use", **tool}]}})
+    effort = sys.argv[sys.argv.index("--effort") + 1] if "--effort" in sys.argv else "default"
+    answer(text + f" [effort={effort}]")
 
 if "handoff summary" in prompt:
     answer(f"Claude summary of {full.count('[User]')} user messages")

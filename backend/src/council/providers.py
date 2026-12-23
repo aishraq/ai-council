@@ -330,6 +330,38 @@ def codex_effective_model(cfg: ProviderConfig, codex_home: Optional[Path] = None
     return model
 
 
+_CODEX_PAGE_VIEW = re.compile(r"view\d+$")
+
+
+def _codex_web_activity(item: Dict[str, Any], pages_seen: set) -> List[Activity]:
+    """The searches and page reads in one Codex web_search item.
+
+    A search action can carry several queries, and each is a search. Page reads are judged
+    from the item's results, not its action name: Codex marks a document it actually opened
+    with a reference ending in "view<n>" (search snippets end in "search<n>" or "news<n>"),
+    whether the action is open_page, find_in_page, search or "other". Views that failed have
+    no URL and don't count, and a page counts once however often it is viewed. Deep research
+    judges depth from these counts, so they must neither miss reading nor inflate it. Older
+    Codex versions sent no results; there, only an open_page action with a URL is a page read.
+    """
+    out: List[Activity] = []
+    action = item.get("action") or {}
+    if action.get("type") == "search":
+        queries = [q for q in action.get("queries") or [] if isinstance(q, str) and q.strip()]
+        if not queries and (action.get("query") or item.get("query")):
+            queries = [str(action.get("query") or item.get("query"))]
+        out += [Activity("search", q) for q in queries]
+    urls = [r.get("url") for r in item.get("results") or []
+            if isinstance(r, dict) and _CODEX_PAGE_VIEW.search(str(r.get("ref_id") or "")) and r.get("url")]
+    if action.get("type") == "open_page" and action.get("url"):
+        urls.append(action["url"])
+    for url in urls:
+        if url not in pages_seen:
+            pages_seen.add(url)
+            out.append(Activity("fetch", str(url)))
+    return out
+
+
 def _codex_error_message(raw: object) -> str:
     """Codex nests the API error as a JSON string; dig out the readable part."""
     if not isinstance(raw, str):
@@ -361,6 +393,7 @@ async def stream_codex(
     parts: List[str] = []
     meta: Dict[str, Any] = {"model": codex_effective_model(cfg)}
     full_prompt = f"{system}\n\n{prompt}"
+    pages_seen: set = set()
 
     async with aclosing(_stream_process("codex", cmd, full_prompt, cwd, env or child_env(), raw)) as lines:
         async for line in lines:
@@ -372,11 +405,8 @@ async def stream_codex(
                 item = event.get("item") or {}
                 # "error" items are config deprecation warnings and are not fatal
                 if item.get("type") == "web_search":
-                    action = item.get("action") or {}
-                    if action.get("type") == "search" and (action.get("query") or item.get("query")):
-                        yield Activity("search", str(action.get("query") or item.get("query")))
-                    elif action.get("url"):
-                        yield Activity("fetch", str(action["url"]))
+                    for activity in _codex_web_activity(item, pages_seen):
+                        yield activity
                 elif item.get("type") == "agent_message" and item.get("phase") != "commentary":
                     text = clean_text(item.get("text", ""))
                     if text:

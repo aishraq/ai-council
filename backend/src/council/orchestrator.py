@@ -11,15 +11,19 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from .config import Settings
 from .exceptions import ProviderError
-from .modes import Call, Step, plan, speakers_for
+from .modes import Call, FixedSteps, Step, StepSource, plan, speakers_for
 from .prompts import folder_prompt_prefix, folder_system_note
 from .providers import Activity, Final, TextDelta, stream_speaker
+from .research import BRIEF_LABEL, START_TEXT, TIMEOUT_PREFIX, ResearchRun, brief_step
 from .store import DEFAULT_TITLE, Store, new_id
+
+BRIEF_MODE = "research_brief"  # a turn that writes or revises a research brief
+RESEARCH_MODE = "research"  # a turn that carries out a brief
 
 
 class TurnConflict(Exception):
@@ -28,6 +32,10 @@ class TurnConflict(Exception):
 
 class NotRegenerable(Exception):
     """The requested message or turn cannot be regenerated."""
+
+
+class NotStartable(Exception):
+    """There is no research brief that can be started or discarded."""
 
 
 @dataclass
@@ -124,6 +132,9 @@ class Orchestrator:
             self.store.rename_conversation(conversation_id, _title_from(text or (first or {}).get("name", "")))
 
         speakers = speakers_for(mode, targets)
+        if mode == RESEARCH_MODE:
+            # Typing in Research mode writes a brief, or revises the brief the chat is waiting on.
+            mode, web = BRIEF_MODE, True
         turn_row = self.store.create_turn(conversation_id, mode, speakers, web)
         turn = self._begin(turn_row["id"], conversation_id)
         user_msg = self.store.add_message(conversation_id, turn.id, role="user", author="user", content=text)
@@ -132,8 +143,69 @@ class Orchestrator:
 
         turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=mode,
                   user_message=_public(user_msg), messages=[])
-        turn.task = asyncio.create_task(self._run(turn, context, plan(mode, speakers, web)))
+        turn.task = asyncio.create_task(self._run(turn, context, self._source(turn_row, context)))
         return turn
+
+    # research briefs
+
+    def _source(self, turn_row: Dict[str, Any], context: List[Dict[str, Any]]) -> StepSource:
+        """The steps a turn runs, from its stored mode."""
+        mode, targets = turn_row["mode"], turn_row["targets"]
+        cfg = self.settings.research
+        if mode == BRIEF_MODE:
+            return FixedSteps([brief_step(targets[0], cfg, self._previous_brief(turn_row))])
+        if mode == RESEARCH_MODE:
+            brief = self.store.get_message(turn_row["brief_id"] or "")
+            if not brief:
+                raise NotRegenerable("The research brief this run carried out no longer exists")
+            return ResearchRun(lead=targets[0], brief=brief, context=context, cfg=cfg)
+        return FixedSteps(plan(mode, targets, turn_row["web"]))
+
+    def _previous_brief(self, turn_row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """If this brief turn answers an earlier brief that is still waiting, that brief, so it can be revised."""
+        before = self.store.turn_before(turn_row["conversation_id"], turn_row["id"])
+        if not before or before["mode"] != BRIEF_MODE or before["status"] != "complete":
+            return None
+        return self._brief_of(before["id"])
+
+    def _brief_of(self, turn_id: str) -> Optional[Dict[str, Any]]:
+        for msg in self.store.turn_messages(turn_id):
+            if msg["label"] == BRIEF_LABEL and msg["status"] == "complete" and msg["content"].strip():
+                return msg
+        return None
+
+    def _waiting_brief(self, conversation_id: str) -> Dict[str, Any]:
+        """The brief at the end of the chat that hasn't been started or discarded."""
+        last = self.store.last_turn(conversation_id)
+        brief = self._brief_of(last["id"]) if last and last["mode"] == BRIEF_MODE else None
+        if not last or not brief or last["status"] != "complete":
+            raise NotStartable("There is no research brief waiting to be started")
+        return {"turn": last, "brief": brief}
+
+    def start_research(self, conversation_id: str, brief_id: str) -> ActiveTurn:
+        """Carry out the waiting brief: a new turn whose user message is a hidden "Start research"."""
+        if self.running_turn_for(conversation_id):
+            raise TurnConflict(conversation_id)
+        waiting = self._waiting_brief(conversation_id)
+        if waiting["brief"]["id"] != brief_id:
+            raise NotStartable("Only the latest research brief can be started")
+        turn_row = self.store.create_turn(conversation_id, RESEARCH_MODE, waiting["turn"]["targets"], True,
+                                          brief_id=brief_id)
+        turn = self._begin(turn_row["id"], conversation_id)
+        # Hidden from transcripts like the brief itself, so later turns see the question and the report only.
+        user_msg = self.store.add_message(conversation_id, turn.id, role="user", author="user", content=START_TEXT,
+                                          intermediate=True)
+        user_msg["attachments"] = []
+        context = self.store.list_messages(conversation_id, include_text=True)
+        turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=RESEARCH_MODE,
+                  user_message=_public(user_msg), messages=[])
+        turn.task = asyncio.create_task(self._run(turn, context, self._source(turn_row, context)))
+        return turn
+
+    def discard_brief(self, conversation_id: str) -> None:
+        if self.running_turn_for(conversation_id):
+            raise TurnConflict(conversation_id)
+        self.store.finish_turn(self._waiting_brief(conversation_id)["turn"]["id"], "discarded")
 
     def regenerate_turn(self, conversation_id: str) -> ActiveTurn:
         """Re-run the latest turn from scratch with the same mode and speakers."""
@@ -142,15 +214,19 @@ class Orchestrator:
             raise NotRegenerable("This conversation has no turns yet")
         if last["mode"] == "summary":
             raise NotRegenerable("The carried-over summary can't be regenerated; continue from the original chat again")
+        if last["mode"] == RESEARCH_MODE and not self.store.get_message(last.get("brief_id") or ""):
+            raise NotRegenerable("The research brief this run carried out no longer exists")
         turn = self._begin(last["id"], conversation_id)
         self.store.delete_turn_replies(last["id"])
         self.store.finish_turn(last["id"], "running")
         context = self.store.list_messages(conversation_id, include_text=True)
-        user_msg = context[-1]
+        # The user's message ends the context, so the turn's own replies were just removed from it.
+        user_msg = next(m for m in reversed(context) if m["turn_id"] == last["id"] and m["role"] == "user")
+        context = context[: context.index(user_msg) + 1]
 
         turn.emit("turn_started", turn_id=turn.id, conversation_id=conversation_id, mode=last["mode"],
                   user_message=_public(user_msg), messages=[])
-        turn.task = asyncio.create_task(self._run(turn, context, plan(last["mode"], last["targets"], last["web"])))
+        turn.task = asyncio.create_task(self._run(turn, context, self._source(last, context)))
         return turn
 
     def regenerate_message(self, message_id: str) -> ActiveTurn:
@@ -176,8 +252,8 @@ class Orchestrator:
         reset = self.store.get_message(message_id)
         turn.emit("turn_started", turn_id=turn.id, conversation_id=cid, mode="independent",
                   user_message=_public(context[-1]), messages=[reset])
-        step = plan("independent", [msg["author"]], last["web"])
-        turn.task = asyncio.create_task(self._run(turn, context, step, reuse={msg["author"]: message_id}))
+        steps = FixedSteps(plan("independent", [msg["author"]], last["web"]))
+        turn.task = asyncio.create_task(self._run(turn, context, steps, reuse={msg["author"]: message_id}))
         return turn
 
     # stopping
@@ -197,15 +273,21 @@ class Orchestrator:
 
     # running
 
-    async def _run(self, turn: ActiveTurn, context: List[Dict[str, Any]], steps: List[Step],
+    async def _run(self, turn: ActiveTurn, context: List[Dict[str, Any]], source: StepSource,
                    reuse: Optional[Dict[str, str]] = None) -> None:
         # The user's message is last in the context, and its turn_id is this turn's row in the database.
         db_turn_id = context[-1]["turn_id"]
         turn_msgs: List[Dict[str, Any]] = []
         status = "complete"
         tasks: List[asyncio.Task] = []
+        # Caps parallel research calls per model, so a run can't open a burst of CLI processes at once.
+        limits = {s: asyncio.Semaphore(max(1, self.settings.research.max_parallel_per_model))
+                  for s in ("claude", "gpt")}
         try:
-            for step in steps:
+            while True:
+                step = source.next_step(turn_msgs)
+                if not step:
+                    break
                 placeholders = []
                 for call in step:
                     if reuse and call.speaker in reuse:
@@ -219,7 +301,8 @@ class Orchestrator:
                         turn.emit("message_started", message=msg)
                     placeholders.append(msg)
                 tasks = [
-                    asyncio.create_task(self._run_call(turn, call, msg, context, list(turn_msgs)))
+                    asyncio.create_task(self._run_call(turn, call, msg, context, list(turn_msgs),
+                                                       limits[call.speaker] if call.research else None))
                     for call, msg in zip(step, placeholders)
                 ]
                 await asyncio.gather(*tasks)
@@ -229,6 +312,9 @@ class Orchestrator:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+        except Exception:  # a bug in a step source must not leave the turn running forever
+            status = "error"
+            raise
         finally:
             self.store.finish_turn(db_turn_id, status)
             self._running_by_conversation.pop(turn.conversation_id, None)
@@ -247,27 +333,50 @@ class Orchestrator:
         ]
         return [(p, mime) for p, mime in images if p.exists()][-MAX_IMAGES_PER_CALL:]
 
+    def _prompt(self, turn: ActiveTurn, call: Call, context: List[Dict[str, Any]],
+                turn_msgs: List[Dict[str, Any]]) -> str:
+        """The call's prompt with the folder's files in front, within the call's budget if it has one."""
+        body = call.prompt(context, turn_msgs)
+        prefix = folder_prompt_prefix(turn.folder)
+        if call.budget is not None:
+            if len(body) > call.budget:
+                raise ProviderError(call.speaker, f"This step's prompt is {len(body):,} characters, over the "
+                                                  f"{call.budget:,} the research budget allows.")
+            if len(prefix) + len(body) > call.budget:
+                # Folder files go first: the step's own material matters more.
+                prefix = "<folder_files omitted=\"too large to fit alongside this research step\" />\n\n"
+        return prefix + body
+
     async def _run_call(self, turn: ActiveTurn, call: Call, msg: Dict[str, Any],
-                        context: List[Dict[str, Any]], turn_msgs: List[Dict[str, Any]]) -> None:
+                        context: List[Dict[str, Any]], turn_msgs: List[Dict[str, Any]],
+                        limit: Optional[asyncio.Semaphore] = None) -> None:
+        if limit is not None:
+            async with limit:
+                return await self._run_call(turn, call, msg, context, turn_msgs)
         started = time.perf_counter()
         text = ""
         model: Optional[str] = None
         status = "streaming"
         error: Optional[str] = None
         activity: List[Dict[str, str]] = []
+        data: Optional[Dict[str, Any]] = None
+        usage: Optional[Dict[str, Any]] = None
+        claude, codex = self.settings.claude, self.settings.codex
+        if call.effort:
+            claude, codex = replace(claude, effort=call.effort), replace(codex, effort=call.effort)
 
         try:
             stream = stream_speaker(
                 call.speaker,
-                folder_prompt_prefix(turn.folder) + call.prompt(context, turn_msgs),
+                self._prompt(turn, call, context, turn_msgs),
                 system=call.system + folder_system_note(turn.folder),
-                claude=self.settings.claude,
-                codex=self.settings.codex,
+                claude=claude,
+                codex=codex,
                 cwd=self.sandbox_dir,
                 web=call.web,
                 images=self._images(context, turn.folder),
             )
-            async with aclosing(stream) as events:
+            async with aclosing(stream) as events, asyncio.timeout(call.timeout):
                 async for event in events:
                     if isinstance(event, TextDelta):
                         text += event.text
@@ -282,10 +391,22 @@ class Orchestrator:
                     elif isinstance(event, Final):
                         text = event.text
                         model = event.meta.get("model")
+                        usage = event.meta.get("usage")
             status = "complete"
+            if call.finalize:
+                text, data = call.finalize(text, activity)
+            if call.research and usage:
+                # Token use as the CLI reports it, so research runs can be costed.
+                data = {**(data or {}), "usage": usage}
         except asyncio.CancelledError:
             status = "stopped"
             raise
+        except TimeoutError:
+            # Counted as a failure, not a finished reply: what's left after the last web step is
+            # usually a line of narration, not findings.
+            secs = call.timeout or 0
+            took = f"{round(secs / 60)} minutes" if secs >= 120 else f"{secs:g} seconds"
+            status, error = "error", f"{TIMEOUT_PREFIX} after {took}"
         except ProviderError as exc:
             status, error = "error", str(exc)
         except Exception as exc:  # keep the other speakers running whatever happens here
@@ -293,6 +414,7 @@ class Orchestrator:
         finally:
             duration_ms = int((time.perf_counter() - started) * 1000)
             self.store.update_message(msg["id"], content=text, status=status, error=error,
-                                      model=model, duration_ms=duration_ms, activity=activity)
+                                      model=model, duration_ms=duration_ms, activity=activity,
+                                      **({"data": data} if data is not None else {}))
             turn.emit("message_done", message_id=msg["id"], status=status, content=text,
                       error=error, model=model, duration_ms=duration_ms)

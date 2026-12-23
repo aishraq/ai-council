@@ -145,3 +145,31 @@ test("on a narrow window the sidebar stays out of the way", async ({ page }) => 
   await sidebar(page).getByRole("button", { name: "Ideas for a small garden", exact: true }).click();
   await expect.poll(async () => (await aside.boundingBox())?.x ?? 0).toBeLessThan(-100);
 });
+
+test("research mode writes a brief, then runs and reports when started", async ({ page }) => {
+  await newChat(page);
+  await page.getByRole("button", { name: /^Mode:/ }).click();
+  await page.getByRole("menuitemradio", { name: /Research/ }).click();
+  await send(page, "How big is the oat milk market?");
+
+  // The brief is shown open, without its machine-readable plan, with a Start button.
+  await expect(replies(page)).toHaveCount(1);
+  await expect(replies(page).first()).toContainText("Research brief");
+  await expect(replies(page).first()).toContainText("Claude brief: four sub-questions.");
+  await expect(replies(page).first()).not.toContainText("research-plan");
+  await page.getByRole("button", { name: "Start research" }).click();
+
+  await expect(page.getByText("Research started")).toBeVisible();
+  const report = replies(page).last();
+  await expect(report).toContainText("Research report", { timeout: 20_000 });
+  await expect(report).toContainText("Claude report on 4 findings and 2 checks");
+  await expect(report).toContainText("How this was researched.");
+  // The working notes stay collapsed, with their web counts in the header.
+  const q1 = replies(page).filter({ hasText: "Findings · Q1" });
+  await expect(q1).toContainText("6 searches · 4 pages");
+  await expect(q1).not.toContainText("finding for Q1");
+  await expect(page.getByRole("button", { name: "Start research" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: /^Mode:/ }).click();
+  await page.getByRole("menuitemradio", { name: /Chat/ }).click();
+});

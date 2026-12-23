@@ -1,14 +1,19 @@
-"""Each mode is a list of steps. Calls within a step run in parallel; steps run in order.
+"""Each mode is a sequence of steps. Calls within a step run in parallel; steps run in order.
 
 A call builds its prompt when its step starts, from the conversation context
 (everything up to and including the user's message) and the replies already
 produced earlier in the same turn.
+
+The fixed modes know all their steps up front. Deep research can't: how many
+sub-questions there are, and which get sent back for more depth, depend on
+earlier results. So a turn runs from a step source, which is asked for the next
+step after each one finishes. FixedSteps wraps a plain list.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 from .prompts import (
     NAMES,
@@ -19,7 +24,8 @@ from .prompts import (
     system_prompt,
 )
 
-MODES = ("independent", "brainstorm", "debate", "council")
+# The modes a user can pick. "research" starts a research brief; the run itself is started from the brief.
+MODES = ("independent", "brainstorm", "debate", "council", "research")
 BRAINSTORM_ROUNDS = 2
 
 Messages = List[Dict[str, Any]]
@@ -34,9 +40,34 @@ class Call:
     label: Optional[str] = None
     intermediate: bool = False
     web: bool = False
+    # Optional overrides, used by deep research.
+    effort: Optional[str] = None  # reasoning effort instead of the configured one
+    timeout: Optional[float] = None  # seconds before the call counts as failed
+    budget: Optional[int] = None  # prompt budget in characters; folder files are dropped first
+    research: bool = False  # counts towards the per-model cap on parallel research calls
+    # Turns the final text and web activity into the stored text plus structured data.
+    finalize: Optional[Callable[[str, List[Dict[str, str]]], Tuple[str, Optional[Dict[str, Any]]]]] = None
 
 
 Step = List[Call]
+
+
+class StepSource(Protocol):
+    def next_step(self, turn: Messages) -> Optional[Step]:
+        """The next step to run, given every reply produced so far in this turn, or None when done."""
+        ...
+
+
+class FixedSteps:
+    def __init__(self, steps: List[Step]):
+        self._steps = list(steps)
+        self._i = 0
+
+    def next_step(self, turn: Messages) -> Optional[Step]:
+        if self._i >= len(self._steps):
+            return None
+        self._i += 1
+        return self._steps[self._i - 1]
 
 
 def _transcript_call(speaker: str, mode: str, label: Optional[str], instruction: Optional[str],

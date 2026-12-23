@@ -957,6 +957,19 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
 );
 
 const UserMessage: FC = () => {
+  // A hidden control message, such as the one that starts a research run: shown as a divider.
+  const control = useAuiState(
+    (s) => (s.message.metadata.custom as { intermediate?: boolean } | undefined)?.intermediate === true,
+  );
+  if (control) {
+    return (
+      <div data-role="user" className="text-muted-foreground flex items-center gap-3 px-2 text-xs">
+        <span className="bg-border h-px flex-1" />
+        Research started
+        <span className="bg-border h-px flex-1" />
+      </div>
+    );
+  }
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"

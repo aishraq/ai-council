@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS turns (
     targets TEXT NOT NULL,
     web INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL,
+    brief_id TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS messages (
     duration_ms INTEGER,
     intermediate INTEGER NOT NULL DEFAULT 0,
     activity TEXT NOT NULL DEFAULT '[]',
+    data TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -94,6 +96,8 @@ def _bool_fields(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             row["intermediate"] = bool(row["intermediate"])
         if isinstance(row.get("activity"), str):
             row["activity"] = json.loads(row["activity"] or "[]")
+        if isinstance(row.get("data"), str):
+            row["data"] = json.loads(row["data"])
     return row
 
 
@@ -125,8 +129,9 @@ class Store:
             "messages": {
                 "intermediate": "INTEGER NOT NULL DEFAULT 0",
                 "activity": "TEXT NOT NULL DEFAULT '[]'",
+                "data": "TEXT",
             },
-            "turns": {"web": "INTEGER NOT NULL DEFAULT 0"},
+            "turns": {"web": "INTEGER NOT NULL DEFAULT 0", "brief_id": "TEXT"},
             "conversations": {
                 "folder_id": "TEXT REFERENCES folders(id) ON DELETE SET NULL",
                 "continued_from": "TEXT REFERENCES conversations(id) ON DELETE SET NULL",
@@ -242,14 +247,17 @@ class Store:
 
     # turns
 
-    def create_turn(self, cid: str, mode: str, targets: List[str], web: bool = False) -> Dict[str, Any]:
+    def create_turn(self, cid: str, mode: str, targets: List[str], web: bool = False,
+                    brief_id: Optional[str] = None) -> Dict[str, Any]:
+        """brief_id: for a research run, the brief message it carries out."""
         tid = new_id()
         self._exec(
-            "INSERT INTO turns (id, conversation_id, mode, targets, web, status, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (tid, cid, mode, json.dumps(targets), int(web), "running", _now()),
+            "INSERT INTO turns (id, conversation_id, mode, targets, web, status, brief_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (tid, cid, mode, json.dumps(targets), int(web), "running", brief_id, _now()),
         )
-        return {"id": tid, "conversation_id": cid, "mode": mode, "targets": targets, "web": web, "status": "running"}
+        return {"id": tid, "conversation_id": cid, "mode": mode, "targets": targets, "web": web, "status": "running",
+                "brief_id": brief_id}
 
     def finish_turn(self, tid: str, status: str) -> None:
         self._exec("UPDATE turns SET status = ? WHERE id = ?", (status, tid))
@@ -260,6 +268,17 @@ class Store:
             row["targets"] = json.loads(row["targets"])
             row["web"] = bool(row["web"])
         return row
+
+    def turn_before(self, cid: str, tid: str) -> Optional[Dict[str, Any]]:
+        """The turn whose messages come just before the given turn's first message."""
+        row = self._one(
+            "SELECT turn_id FROM messages WHERE conversation_id = ? AND seq <"
+            " (SELECT MIN(seq) FROM messages WHERE turn_id = ?) ORDER BY seq DESC LIMIT 1", (cid, tid))
+        return self.get_turn(row["turn_id"]) if row else None
+
+    def turn_messages(self, tid: str) -> List[Dict[str, Any]]:
+        return [_bool_fields(r) for r in self._all(  # type: ignore[misc]
+            f"{self._MESSAGE_SELECT} WHERE m.turn_id = ? ORDER BY m.seq", (tid,))]
 
     def last_turn(self, cid: str) -> Optional[Dict[str, Any]]:
         row = self._one(
@@ -291,23 +310,29 @@ class Store:
         self.touch_conversation(cid)
         return self.get_message(mid)  # type: ignore[return-value]
 
+    # Each message carries its turn's mode and status, which the page needs for research briefs.
+    _MESSAGE_SELECT = ("SELECT m.*, t.mode AS turn_mode, t.status AS turn_status"
+                       " FROM messages m JOIN turns t ON t.id = m.turn_id")
+
     def get_message(self, mid: str) -> Optional[Dict[str, Any]]:
-        return _bool_fields(self._one("SELECT * FROM messages WHERE id = ?", (mid,)))
+        return _bool_fields(self._one(f"{self._MESSAGE_SELECT} WHERE m.id = ?", (mid,)))
 
     def update_message(self, mid: str, **fields: Any) -> None:
-        allowed = {"content", "status", "error", "model", "duration_ms", "label", "activity"}
+        allowed = {"content", "status", "error", "model", "duration_ms", "label", "activity", "data"}
         cols = [k for k in fields if k in allowed]
         if not cols:
             return
         if "activity" in fields:
             fields = {**fields, "activity": json.dumps(fields["activity"])}
+        if "data" in fields:
+            fields = {**fields, "data": None if fields["data"] is None else json.dumps(fields["data"])}
         sql = f"UPDATE messages SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?"
         self._exec(sql, tuple(fields[c] for c in cols) + (mid,))
 
     def list_messages(self, cid: str, include_text: bool = False) -> List[Dict[str, Any]]:
         """Messages in order, each with its attachments (their extracted text only if asked for)."""
         rows = [_bool_fields(r) for r in self._all(
-            "SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq", (cid,))]
+            f"{self._MESSAGE_SELECT} WHERE m.conversation_id = ? ORDER BY m.seq", (cid,))]
         by_message: Dict[str, List[Dict[str, Any]]] = {}
         for att in self._all(
             "SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id"
